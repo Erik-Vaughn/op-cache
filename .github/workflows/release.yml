@@ -25,7 +25,7 @@ jobs:
         with:
           ruby-version: '4.0'
       - name: Install packaging CLI
-        run: gem install native-packages --version 0.5.1 --no-document
+        run: gem install native-packages --version 0.10.0 --no-document
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
