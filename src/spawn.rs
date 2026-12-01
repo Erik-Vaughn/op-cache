@@ -40,7 +40,9 @@ fn wait_for_daemon(config: &Config) -> Result<(), Error> {
 
     while start.elapsed() < SPAWN_TIMEOUT {
         if config.socket_path.exists() {
-            if std::os::unix::net::UnixStream::connect(&config.socket_path).is_ok() {
+            if let Ok(stream) = std::os::unix::net::UnixStream::connect(&config.socket_path) {
+                // Don't keep polling a socket that someone else owns.
+                fsutil::verify_peer(&stream)?;
                 return Ok(());
             }
         }

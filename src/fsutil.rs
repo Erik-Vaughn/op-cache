@@ -3,6 +3,7 @@
 
 use std::fs::{self, DirBuilder, File, OpenOptions, Permissions};
 use std::io;
+use std::os::fd::AsRawFd;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::Path;
 
@@ -11,6 +12,65 @@ use crate::error::Error;
 pub fn effective_uid() -> u32 {
     // SAFETY: geteuid has no preconditions and cannot fail.
     unsafe { libc::geteuid() }
+}
+
+/// UID of the process on the other end of a connected Unix socket, as
+/// reported by the kernel.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+pub fn peer_uid(socket: &impl AsRawFd) -> io::Result<u32> {
+    let mut cred = libc::ucred {
+        pid: 0,
+        uid: 0,
+        gid: 0,
+    };
+    let mut len = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
+    // SAFETY: `cred` and `len` are valid for writes, and `len` is the size of `cred`.
+    let rc = unsafe {
+        libc::getsockopt(
+            socket.as_raw_fd(),
+            libc::SOL_SOCKET,
+            libc::SO_PEERCRED,
+            &mut cred as *mut libc::ucred as *mut libc::c_void,
+            &mut len,
+        )
+    };
+    if rc != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(cred.uid)
+}
+
+/// UID of the process on the other end of a connected Unix socket, as
+/// reported by the kernel.
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
+pub fn peer_uid(socket: &impl AsRawFd) -> io::Result<u32> {
+    let mut uid: libc::uid_t = 0;
+    let mut gid: libc::gid_t = 0;
+    // SAFETY: `uid` and `gid` are valid for writes.
+    let rc = unsafe { libc::getpeereid(socket.as_raw_fd(), &mut uid, &mut gid) };
+    if rc != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(uid)
+}
+
+/// Fail unless the process on the other end of `socket` runs as the current
+/// user. Call this before sending or serving any secret.
+pub fn verify_peer(socket: &impl AsRawFd) -> Result<(), Error> {
+    let peer = peer_uid(socket)
+        .map_err(|e| Error::UntrustedPeer(format!("could not read peer credentials: {}", e)))?;
+    check_peer_uid(peer, effective_uid())
+}
+
+fn check_peer_uid(peer: u32, euid: u32) -> Result<(), Error> {
+    if peer == euid {
+        Ok(())
+    } else {
+        Err(Error::UntrustedPeer(format!(
+            "the socket peer runs as uid {}, not uid {}",
+            peer, euid
+        )))
+    }
 }
 
 /// Create `dir` (and any missing parents) with mode 0700, then verify it is
@@ -96,6 +156,31 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         fs::set_permissions(dir.path(), Permissions::from_mode(mode)).unwrap();
         dir
+    }
+
+    #[test]
+    fn peer_uid_of_socket_pair_is_current_user() {
+        let (a, b) = std::os::unix::net::UnixStream::pair().unwrap();
+        assert_eq!(peer_uid(&a).unwrap(), effective_uid());
+        assert!(verify_peer(&b).is_ok());
+    }
+
+    #[test]
+    fn peer_check_accepts_same_uid() {
+        assert!(check_peer_uid(1000, 1000).is_ok());
+    }
+
+    #[test]
+    fn peer_check_rejects_other_uid() {
+        let result = check_peer_uid(0, 1000);
+        assert!(matches!(result, Err(Error::UntrustedPeer(m)) if m.contains("uid 0")));
+    }
+
+    #[test]
+    fn peer_uid_fails_on_non_socket() {
+        let file = File::open("/dev/null").unwrap();
+        assert!(peer_uid(&file).is_err());
+        assert!(matches!(verify_peer(&file), Err(Error::UntrustedPeer(_))));
     }
 
     #[test]

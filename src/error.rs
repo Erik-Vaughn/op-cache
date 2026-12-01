@@ -20,6 +20,9 @@ pub enum Error {
     #[error("protocol error: {0}")]
     Protocol(String),
 
+    #[error("refusing to use an untrusted daemon socket: {0}")]
+    UntrustedPeer(String),
+
     #[error("insecure path: {0}")]
     InsecurePath(String),
 

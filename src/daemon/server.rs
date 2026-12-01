@@ -2,10 +2,11 @@ use std::os::unix::fs::PermissionsExt;
 use std::sync::Arc;
 use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::watch;
-use tracing::{debug, error, info};
+use tracing::{debug, error, info, warn};
 
 use crate::config::Config;
 use crate::error::Error;
+use crate::fsutil;
 use crate::protocol::{read_message, write_message, Request, Response};
 
 use super::cache::Cache;
@@ -54,6 +55,13 @@ impl Server {
                 result = listener.accept() => {
                     match result {
                         Ok((stream, _addr)) => {
+                            // The socket is 0600, so this only trips if that
+                            // protection is bypassed; drop the connection.
+                            if let Err(e) = fsutil::verify_peer(&stream) {
+                                warn!("rejected connection: {}", e);
+                                continue;
+                            }
+
                             let cache = Arc::clone(&self.cache);
                             let mut conn_shutdown_rx = shutdown_rx.clone();
                             let conn_shutdown_tx = Arc::clone(&shutdown_tx);

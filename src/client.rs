@@ -20,9 +20,12 @@ impl Client {
 
     async fn connect(&self) -> Result<UnixStream, Error> {
         fsutil::validate_private_dir(self.config.socket_dir())?;
-        UnixStream::connect(&self.config.socket_path)
+        let stream = UnixStream::connect(&self.config.socket_path)
             .await
-            .map_err(Error::ConnectionFailed)
+            .map_err(Error::ConnectionFailed)?;
+        // Check who is listening before any secret is sent to them.
+        fsutil::verify_peer(&stream)?;
+        Ok(stream)
     }
 
     async fn send_request(&self, request: Request) -> Result<Response, Error> {
