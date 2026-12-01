@@ -1,7 +1,6 @@
 pub mod cache;
 pub mod server;
 
-use std::fs::File;
 use std::io::Write;
 
 use fork::{daemon, Fork};
@@ -10,6 +9,7 @@ use tracing_subscriber::EnvFilter;
 
 use crate::config::Config;
 use crate::error::Error;
+use crate::fsutil;
 
 use self::server::Server;
 
@@ -18,6 +18,9 @@ use self::server::Server;
 /// the daemon is just a cache server - it doesn't need D-Bus or any
 /// session resources.
 pub fn daemonize(config: Config) -> Result<(), Error> {
+    // Validate before forking so a failure reaches the terminal.
+    fsutil::ensure_private_dir(config.socket_dir())?;
+
     match daemon(false, false) {
         Ok(Fork::Parent(_)) => {
             // Parent exits immediately
@@ -33,6 +36,8 @@ pub fn daemonize(config: Config) -> Result<(), Error> {
 
 /// Run the daemon in the foreground (for testing/debugging)
 pub fn run_foreground(config: Config) -> Result<(), Error> {
+    fsutil::ensure_private_dir(config.socket_dir())?;
+
     tracing_subscriber::fmt()
         .with_env_filter(
             EnvFilter::from_default_env().add_directive("op_cache=debug".parse().unwrap()),
@@ -45,7 +50,8 @@ pub fn run_foreground(config: Config) -> Result<(), Error> {
 fn run_daemon(config: Config) -> Result<(), Error> {
     // Setup logging to file
     let log_path = config.log_path();
-    let file = File::create(&log_path)
+    let file = fsutil::open_private_file(&log_path)
+        .and_then(|file| file.set_len(0).map(|()| file))
         .map_err(|e| Error::Internal(format!("failed to create log file: {}", e)))?;
 
     tracing_subscriber::fmt()
@@ -61,7 +67,8 @@ fn run_daemon(config: Config) -> Result<(), Error> {
 fn run_daemon_inner(config: Config) -> Result<(), Error> {
     // Write PID file
     let pid_path = config.pid_path();
-    let mut pid_file = File::create(&pid_path)
+    let mut pid_file = fsutil::open_private_file(&pid_path)
+        .and_then(|file| file.set_len(0).map(|()| file))
         .map_err(|e| Error::Internal(format!("failed to create pid file: {}", e)))?;
     writeln!(pid_file, "{}", std::process::id())
         .map_err(|e| Error::Internal(format!("failed to write pid: {}", e)))?;

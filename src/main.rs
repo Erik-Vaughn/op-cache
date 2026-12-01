@@ -3,6 +3,7 @@ mod client;
 mod config;
 mod daemon;
 mod error;
+mod fsutil;
 mod protocol;
 mod run;
 mod spawn;

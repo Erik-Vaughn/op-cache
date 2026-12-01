@@ -1,6 +1,7 @@
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Config {
@@ -20,8 +21,22 @@ pub struct Config {
     pub op_timeout_seconds: u64,
 }
 
+/// Prefer `$XDG_RUNTIME_DIR` (a per-user 0700 tmpfs); otherwise use a
+/// per-user directory under `/tmp`. Either way the socket lives in a
+/// directory that `fsutil::ensure_private_dir` can lock down.
 fn default_socket_path() -> PathBuf {
-    PathBuf::from("/tmp/op-cache.sock")
+    socket_path_for(
+        std::env::var_os("XDG_RUNTIME_DIR"),
+        crate::fsutil::effective_uid(),
+    )
+}
+
+fn socket_path_for(xdg_runtime_dir: Option<OsString>, euid: u32) -> PathBuf {
+    let dir = match xdg_runtime_dir.map(PathBuf::from) {
+        Some(xdg) if xdg.is_absolute() => xdg.join("op-cache"),
+        _ => PathBuf::from(format!("/tmp/op-cache-{}", euid)),
+    };
+    dir.join("op-cache.sock")
 }
 
 fn default_ttl_seconds() -> u64 {
@@ -73,11 +88,57 @@ impl Config {
         }
     }
 
+    /// Directory that holds the socket, pid file, and log file.
+    pub fn socket_dir(&self) -> &Path {
+        match self.socket_path.parent() {
+            Some(parent) if !parent.as_os_str().is_empty() => parent,
+            _ => Path::new("."),
+        }
+    }
+
     pub fn pid_path(&self) -> PathBuf {
         self.socket_path.with_extension("pid")
     }
 
     pub fn log_path(&self) -> PathBuf {
         self.socket_path.with_extension("log")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn socket_path_uses_xdg_runtime_dir() {
+        let path = socket_path_for(Some("/run/user/1000".into()), 1000);
+        assert_eq!(path, PathBuf::from("/run/user/1000/op-cache/op-cache.sock"));
+    }
+
+    #[test]
+    fn socket_path_falls_back_to_per_user_tmp_dir() {
+        let path = socket_path_for(None, 1234);
+        assert_eq!(path, PathBuf::from("/tmp/op-cache-1234/op-cache.sock"));
+    }
+
+    #[test]
+    fn socket_path_ignores_relative_xdg_runtime_dir() {
+        let path = socket_path_for(Some("relative/dir".into()), 1234);
+        assert_eq!(path, PathBuf::from("/tmp/op-cache-1234/op-cache.sock"));
+    }
+
+    #[test]
+    fn socket_path_ignores_empty_xdg_runtime_dir() {
+        let path = socket_path_for(Some("".into()), 1234);
+        assert_eq!(path, PathBuf::from("/tmp/op-cache-1234/op-cache.sock"));
+    }
+
+    #[test]
+    fn socket_dir_of_bare_filename_is_current_dir() {
+        let config = Config {
+            socket_path: PathBuf::from("op-cache.sock"),
+            ..Config::default()
+        };
+        assert_eq!(config.socket_dir(), Path::new("."));
     }
 }

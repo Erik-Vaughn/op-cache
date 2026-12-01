@@ -20,6 +20,9 @@ pub enum Error {
     #[error("protocol error: {0}")]
     Protocol(String),
 
+    #[error("insecure path: {0}")]
+    InsecurePath(String),
+
     #[error("internal error: {0}")]
     Internal(String),
 }

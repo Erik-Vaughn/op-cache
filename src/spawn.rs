@@ -4,12 +4,16 @@ use std::time::{Duration, Instant};
 use crate::config::Config;
 use crate::daemon;
 use crate::error::Error;
+use crate::fsutil;
 
 const SPAWN_TIMEOUT: Duration = Duration::from_secs(5);
 const POLL_INTERVAL: Duration = Duration::from_millis(50);
 
 /// Spawn the daemon if not already running
 pub fn ensure_daemon_running(config: &Config) -> Result<(), Error> {
+    // Never talk to a socket in a directory other users can write to.
+    fsutil::ensure_private_dir(config.socket_dir())?;
+
     if daemon::is_running(config) {
         return Ok(());
     }

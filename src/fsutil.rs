@@ -1,0 +1,208 @@
+//! Filesystem helpers that keep the daemon's socket, pid, and log files
+//! private to the current user.
+
+use std::fs::{self, DirBuilder, File, OpenOptions, Permissions};
+use std::io;
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
+use std::path::Path;
+
+use crate::error::Error;
+
+pub fn effective_uid() -> u32 {
+    // SAFETY: geteuid has no preconditions and cannot fail.
+    unsafe { libc::geteuid() }
+}
+
+/// Create `dir` (and any missing parents) with mode 0700, then verify it is
+/// safe to hold the socket.
+pub fn ensure_private_dir(dir: &Path) -> Result<(), Error> {
+    match DirBuilder::new().recursive(true).mode(0o700).create(dir) {
+        Ok(()) => {}
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+        Err(e) => {
+            return Err(Error::Internal(format!(
+                "failed to create {}: {}",
+                dir.display(),
+                e
+            )))
+        }
+    }
+    validate_private_dir(dir)
+}
+
+/// Verify that `dir` is a real directory (not a symlink) owned by the current
+/// user that no other user can write to. A missing directory is reported as
+/// `Error::ConnectionFailed` with `ErrorKind::NotFound`.
+pub fn validate_private_dir(dir: &Path) -> Result<(), Error> {
+    let meta = fs::symlink_metadata(dir).map_err(Error::ConnectionFailed)?;
+    check_dir_attributes(
+        dir,
+        meta.file_type().is_symlink(),
+        meta.is_dir(),
+        meta.uid(),
+        meta.mode(),
+        effective_uid(),
+    )
+}
+
+fn check_dir_attributes(
+    dir: &Path,
+    is_symlink: bool,
+    is_dir: bool,
+    owner: u32,
+    mode: u32,
+    euid: u32,
+) -> Result<(), Error> {
+    let reason = if is_symlink {
+        "it is a symlink"
+    } else if !is_dir {
+        "it is not a directory"
+    } else if owner != euid {
+        "it is not owned by the current user"
+    } else if mode & 0o022 != 0 {
+        "it is writable by other users"
+    } else {
+        return Ok(());
+    };
+
+    Err(Error::InsecurePath(format!(
+        "{} is not safe to hold the socket because {}; set socket_path to a file in a directory only you can write to",
+        dir.display(),
+        reason
+    )))
+}
+
+/// Open `path` for writing with mode 0600, refusing to follow a symlink at the
+/// final component. The file is not truncated; callers truncate once they
+/// hold whatever lock they need.
+pub fn open_private_file(path: &Path) -> io::Result<File> {
+    let file = OpenOptions::new()
+        .write(true)
+        .create(true)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(path)?;
+    // The file may already exist with looser permissions.
+    file.set_permissions(Permissions::from_mode(0o600))?;
+    Ok(file)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::symlink;
+
+    fn dir_with_mode(mode: u32) -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        fs::set_permissions(dir.path(), Permissions::from_mode(mode)).unwrap();
+        dir
+    }
+
+    #[test]
+    fn attributes_accept_private_dir() {
+        let result = check_dir_attributes(Path::new("/d"), false, true, 1000, 0o40700, 1000);
+        assert!(result.is_ok());
+    }
+
+    #[test]
+    fn attributes_reject_symlink() {
+        let result = check_dir_attributes(Path::new("/d"), true, false, 1000, 0o120777, 1000);
+        assert!(matches!(result, Err(Error::InsecurePath(m)) if m.contains("symlink")));
+    }
+
+    #[test]
+    fn attributes_reject_other_owner() {
+        let result = check_dir_attributes(Path::new("/d"), false, true, 0, 0o40700, 1000);
+        assert!(matches!(result, Err(Error::InsecurePath(m)) if m.contains("not owned")));
+    }
+
+    #[test]
+    fn attributes_reject_group_or_other_writable() {
+        for mode in [0o40770, 0o40707, 0o41777] {
+            let result = check_dir_attributes(Path::new("/d"), false, true, 1000, mode, 1000);
+            assert!(
+                matches!(&result, Err(Error::InsecurePath(m)) if m.contains("writable")),
+                "mode {:o} should be rejected",
+                mode
+            );
+        }
+    }
+
+    #[test]
+    fn attributes_accept_group_readable_dir() {
+        let result = check_dir_attributes(Path::new("/d"), false, true, 1000, 0o40750, 1000);
+        assert!(result.is_ok());
+    }
+
+    #[test]
+    fn ensure_creates_dir_with_mode_0700() {
+        let parent = dir_with_mode(0o700);
+        let dir = parent.path().join("a").join("b");
+
+        ensure_private_dir(&dir).unwrap();
+
+        let mode = fs::metadata(&dir).unwrap().mode() & 0o777;
+        assert_eq!(mode, 0o700);
+    }
+
+    #[test]
+    fn ensure_rejects_world_writable_existing_dir() {
+        let dir = dir_with_mode(0o777);
+        let result = ensure_private_dir(dir.path());
+        assert!(matches!(result, Err(Error::InsecurePath(_))));
+    }
+
+    #[test]
+    fn validate_rejects_symlink_to_private_dir() {
+        let real = dir_with_mode(0o700);
+        let holder = dir_with_mode(0o700);
+        let link = holder.path().join("link");
+        symlink(real.path(), &link).unwrap();
+
+        let result = validate_private_dir(&link);
+        assert!(matches!(result, Err(Error::InsecurePath(m)) if m.contains("symlink")));
+    }
+
+    #[test]
+    fn validate_reports_missing_dir_as_not_found() {
+        let holder = dir_with_mode(0o700);
+        let result = validate_private_dir(&holder.path().join("missing"));
+        assert!(
+            matches!(result, Err(Error::ConnectionFailed(e)) if e.kind() == io::ErrorKind::NotFound)
+        );
+    }
+
+    #[test]
+    fn open_private_file_creates_with_mode_0600() {
+        let dir = dir_with_mode(0o700);
+        let path = dir.path().join("f");
+
+        open_private_file(&path).unwrap();
+
+        assert_eq!(fs::metadata(&path).unwrap().mode() & 0o777, 0o600);
+    }
+
+    #[test]
+    fn open_private_file_tightens_existing_permissions() {
+        let dir = dir_with_mode(0o700);
+        let path = dir.path().join("f");
+        fs::write(&path, "x").unwrap();
+        fs::set_permissions(&path, Permissions::from_mode(0o644)).unwrap();
+
+        open_private_file(&path).unwrap();
+
+        assert_eq!(fs::metadata(&path).unwrap().mode() & 0o777, 0o600);
+    }
+
+    #[test]
+    fn open_private_file_refuses_symlink() {
+        let dir = dir_with_mode(0o700);
+        let target = dir.path().join("target");
+        fs::write(&target, "keep").unwrap();
+        let link = dir.path().join("link");
+        symlink(&target, &link).unwrap();
+
+        assert!(open_private_file(&link).is_err());
+        assert_eq!(fs::read_to_string(&target).unwrap(), "keep");
+    }
+}
