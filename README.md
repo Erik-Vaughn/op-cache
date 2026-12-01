@@ -127,6 +127,8 @@ All settings are optional - sensible defaults are used.
 
 - Secrets are cached in memory only (never written to disk)
 - Cache is per-user (Unix socket permissions)
+- Cached values are kept separate for each 1Password identity: the account (`--account` or `OP_ACCOUNT`), service-account token (`OP_SERVICE_ACCOUNT_TOKEN`), Connect server (`OP_CONNECT_HOST` and `OP_CONNECT_TOKEN`), and config directory (`OP_CONFIG_DIR`). These settings are hashed into the cache key; the daemon never receives the tokens.
+- Without any of those settings, `op` uses the account you most recently signed in to, which op-cache can't see. If you use more than one account, set `OP_ACCOUNT` or pass `--account`, or run `op-cache clear` after switching accounts.
 - TTL ensures secrets expire (default 24 hours)
 - `op-cache clear` immediately purges all cached secrets
 - Daemon stops cleanly on `op-cache stop` or system shutdown
