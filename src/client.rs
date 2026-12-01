@@ -164,14 +164,17 @@ impl Client {
 }
 
 /// Whether a reference's value may be served from the cache. One-time
-/// passwords (`?attribute=otp`) change every few seconds.
+/// passwords (`?attribute=otp`, or the short form `?attr=otp`) change every
+/// few seconds.
 fn is_cacheable(reference: &str) -> bool {
     let Some((_, query)) = reference.split_once('?') else {
         return true;
     };
     !query.split('&').any(|param| {
         param.split_once('=').is_some_and(|(key, value)| {
-            key.eq_ignore_ascii_case("attribute") && value.eq_ignore_ascii_case("otp")
+            let is_attribute =
+                key.eq_ignore_ascii_case("attribute") || key.eq_ignore_ascii_case("attr");
+            is_attribute && value.eq_ignore_ascii_case("otp")
         })
     })
 }
@@ -248,12 +251,15 @@ mod tests {
         assert!(!is_cacheable(
             "op://vault/item/field?ssh-format=openssh&attribute=otp"
         ));
+        assert!(!is_cacheable("op://vault/item/one-time password?attr=otp"));
+        assert!(!is_cacheable("op://vault/item/field?Attr=OTP"));
     }
 
     #[test]
     fn other_query_parameters_are_cacheable() {
         assert!(is_cacheable("op://vault/item/key?ssh-format=openssh"));
         assert!(is_cacheable("op://vault/item/field?attribute=type"));
+        assert!(is_cacheable("op://vault/item/field?attr=type"));
         assert!(is_cacheable("op://vault/item/field?other=attribute=otp"));
     }
 

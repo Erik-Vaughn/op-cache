@@ -136,7 +136,7 @@ The socket, pid file, and log file live in the same directory. It must be owned 
 - Both sides check the socket peer's UID (`SO_PEERCRED`) before exchanging any secret, so a client never sends a secret to another user's process
 - Cached values are wiped from memory when they expire, are cleared, or are evicted; the daemon disables core dumps, marks itself non-dumpable, and (with `lock_memory`) locks its pages
 - TTL ensures secrets expire (default 15 minutes); expired entries are dropped every 30 seconds
-- References ending in `?attribute=otp` are never cached
+- References with `?attribute=otp` or `?attr=otp` are never cached
 - Secret values are never written to the log, even at debug level
 - `op-cache clear` immediately purges all cached secrets
 - Daemon stops cleanly on `op-cache stop` or system shutdown

@@ -11,7 +11,7 @@
 
 ### Changed
 - Default `ttl_seconds` is now 900 (was 86400).
-- References with `?attribute=otp` are never cached.
+- References with `?attribute=otp` (or the short form `?attr=otp`) are never cached.
 - `op read` is called with `--no-newline` and its output is no longer trimmed, so multi-line secrets keep their exact bytes.
 - A running daemon is detected by connecting to its socket instead of checking the pid, so a stale or recycled pid no longer blocks a restart.
 
