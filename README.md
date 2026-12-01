@@ -84,7 +84,7 @@ Cache Statistics:
 ```
 ┌─────────────┐                      ┌─────────────┐
 │  op-cache   │◄── Unix Socket ────►│   Daemon    │
-│  (client)   │   /tmp/op-cache.sock │  (cache)    │
+│  (client)   │  (private directory) │  (cache)    │
 └──────┬──────┘                      └─────────────┘
        │
        │ cache miss
@@ -106,14 +106,20 @@ The client (not the daemon) executes `op read`. This ensures proper access to yo
 Config file: `~/.config/op-cache/config.yaml`
 
 ```yaml
-socket_path: /tmp/op-cache.sock
-ttl_seconds: 86400      # Cache TTL (default: 24 hours)
+socket_path: /run/user/1000/op-cache/op-cache.sock  # Default: $XDG_RUNTIME_DIR/op-cache/op-cache.sock,
+                                                    # or /tmp/op-cache-<uid>/op-cache.sock
+ttl_seconds: 900        # Cache TTL (default: 15 minutes)
 max_entries: 1000       # Max cached secrets
 op_path: op             # Path to op CLI
 op_timeout_seconds: 30  # Timeout for op commands
+lock_memory: false      # mlockall the daemon so secrets never reach swap
 ```
 
 All settings are optional - sensible defaults are used.
+
+The socket, pid file, and log file live in the same directory. It must be owned by you and not writable by anyone else (a `/tmp/op-cache.sock` path from an older config is refused for that reason). `op-cache` creates the default directory with mode 0700.
+
+`lock_memory: true` fails with a warning if the daemon needs more than `RLIMIT_MEMLOCK` (8 MiB on many systems); raise that limit (for example `LimitMEMLOCK=` in a systemd unit or `ulimit -l`) if you want it.
 
 ## Performance
 
@@ -126,10 +132,16 @@ All settings are optional - sensible defaults are used.
 ## Security Notes
 
 - Secrets are cached in memory only (never written to disk)
-- Cache is per-user (Unix socket permissions)
-- TTL ensures secrets expire (default 24 hours)
+- The socket, pid file, and log file are created 0600 inside a 0700 directory that only you can write to; the client refuses a directory that is a symlink, owned by someone else, or writable by others
+- Both sides check the socket peer's UID (`SO_PEERCRED`) before exchanging any secret, so a client never sends a secret to another user's process
+- Cached values are wiped from memory when they expire, are cleared, or are evicted; the daemon disables core dumps, marks itself non-dumpable, and (with `lock_memory`) locks its pages
+- TTL ensures secrets expire (default 15 minutes); expired entries are dropped every 30 seconds
+- References ending in `?attribute=otp` are never cached
+- Secret values are never written to the log, even at debug level
 - `op-cache clear` immediately purges all cached secrets
 - Daemon stops cleanly on `op-cache stop` or system shutdown
+
+What this does not protect against: any process running as your user can still ask the daemon for a secret it can name, without a 1Password prompt, until the TTL expires or you run `op-cache clear` - the cache outlives your 1Password lock state. Plaintext copies also exist briefly in the client process and in kernel socket buffers, and can't be wiped from there.
 
 ## License
 

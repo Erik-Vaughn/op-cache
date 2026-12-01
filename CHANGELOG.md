@@ -1,5 +1,23 @@
 # Changelog
 
+## Unreleased
+
+### Security
+- The socket, pid file, and log file now live in a private per-user directory (`$XDG_RUNTIME_DIR/op-cache`, falling back to `/tmp/op-cache-<uid>`) instead of `/tmp`. The directory is created 0700 and a socket directory that is a symlink, owned by another user, or writable by others is refused. The pid and log files are opened 0600 with `O_NOFOLLOW`.
+- The client and daemon verify the socket peer's UID before exchanging secrets.
+- Cached values and wire buffers are zeroized. The daemon disables core dumps, marks itself non-dumpable, and can `mlockall` with `lock_memory: true`.
+- Secret values are redacted from `Debug` output (the foreground daemon logged them at debug level).
+- Expired and cleared entries are dropped by a 30-second maintenance task and by `clear`/`stats`.
+
+### Changed
+- Default `ttl_seconds` is now 900 (was 86400).
+- References with `?attribute=otp` are never cached.
+- `op read` is called with `--no-newline` and its output is no longer trimmed, so multi-line secrets keep their exact bytes.
+- A running daemon is detected by connecting to its socket instead of checking the pid, so a stale or recycled pid no longer blocks a restart.
+
+### Fixed
+- Two daemons can no longer be started at once; the pid file is locked, and a second daemon exits without replacing the first one's socket.
+
 ## 0.2.0
 
 ### Added
