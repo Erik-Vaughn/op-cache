@@ -67,11 +67,19 @@ fn run_daemon(config: Config) -> Result<(), Error> {
 fn run_daemon_inner(config: Config) -> Result<(), Error> {
     harden_process(&config);
 
-    // Write PID file
+    // The pid file doubles as a lock so only one daemon runs. Take it before
+    // touching the socket, and hold it (by keeping `pid_file` open) until exit.
     let pid_path = config.pid_path();
     let mut pid_file = fsutil::open_private_file(&pid_path)
-        .and_then(|file| file.set_len(0).map(|()| file))
-        .map_err(|e| Error::Internal(format!("failed to create pid file: {}", e)))?;
+        .map_err(|e| Error::Internal(format!("failed to open pid file: {}", e)))?;
+    if !fsutil::try_lock_exclusive(&pid_file)
+        .map_err(|e| Error::Internal(format!("failed to lock pid file: {}", e)))?
+    {
+        return Err(Error::Internal("another daemon is already running".into()));
+    }
+    pid_file
+        .set_len(0)
+        .map_err(|e| Error::Internal(format!("failed to truncate pid file: {}", e)))?;
     writeln!(pid_file, "{}", std::process::id())
         .map_err(|e| Error::Internal(format!("failed to write pid: {}", e)))?;
 
@@ -128,23 +136,11 @@ fn harden_process(config: &Config) {
     }
 }
 
-/// Check if daemon is running by checking PID file and process
+/// Check if a daemon is running by connecting to its socket. A leftover
+/// socket file or pid file from a crashed daemon does not count, and neither
+/// does a recycled pid.
 pub fn is_running(config: &Config) -> bool {
-    let pid_path = config.pid_path();
-
-    if !pid_path.exists() {
-        return false;
-    }
-
-    if let Ok(contents) = std::fs::read_to_string(&pid_path) {
-        if let Ok(pid) = contents.trim().parse::<i32>() {
-            unsafe {
-                return libc::kill(pid, 0) == 0;
-            }
-        }
-    }
-
-    false
+    std::os::unix::net::UnixStream::connect(&config.socket_path).is_ok()
 }
 
 /// Get the PID of the running daemon
@@ -155,5 +151,52 @@ pub fn get_pid(config: &Config) -> Option<i32> {
         contents.trim().parse::<i32>().ok()
     } else {
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::net::UnixListener;
+
+    fn config_in(dir: &std::path::Path) -> Config {
+        Config {
+            socket_path: dir.join("op-cache.sock"),
+            ..Config::default()
+        }
+    }
+
+    #[test]
+    fn not_running_without_a_socket() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(!is_running(&config_in(dir.path())));
+    }
+
+    #[test]
+    fn running_when_something_listens_on_the_socket() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = config_in(dir.path());
+        let _listener = UnixListener::bind(&config.socket_path).unwrap();
+
+        assert!(is_running(&config));
+    }
+
+    #[test]
+    fn not_running_when_only_a_stale_socket_file_remains() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = config_in(dir.path());
+        drop(UnixListener::bind(&config.socket_path).unwrap());
+        assert!(config.socket_path.exists());
+
+        assert!(!is_running(&config));
+    }
+
+    #[test]
+    fn not_running_when_pid_file_names_a_live_process_but_no_socket() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = config_in(dir.path());
+        std::fs::write(config.pid_path(), format!("{}\n", std::process::id())).unwrap();
+
+        assert!(!is_running(&config));
     }
 }

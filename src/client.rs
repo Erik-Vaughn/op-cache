@@ -64,10 +64,16 @@ impl Client {
             )));
         }
 
+        let effective = Self::effective_account(account);
+
+        // One-time passwords expire in seconds, so never serve one from the cache.
+        if !is_cacheable(reference) {
+            return self.execute_op_read(reference, effective.as_deref()).await;
+        }
+
         // Ensure daemon is running
         ensure_daemon_running(&self.config)?;
 
-        let effective = Self::effective_account(account);
         let key = Self::cache_key(reference, effective.as_deref());
 
         // Check cache first
@@ -101,7 +107,7 @@ impl Client {
     ) -> Result<String, Error> {
         let timeout = Duration::from_secs(self.config.op_timeout_seconds);
         let mut cmd = Command::new(&self.config.op_path);
-        cmd.arg("read").arg(reference);
+        cmd.arg("read").arg("--no-newline").arg(reference);
         if let Some(acct) = account {
             cmd.arg("--account").arg(acct);
         }
@@ -116,10 +122,9 @@ impl Client {
         .map_err(|e| Error::OpFailed(format!("failed to execute op: {}", e)))?;
 
         if output.status.success() {
-            let value = String::from_utf8_lossy(&output.stdout)
-                .trim_end()
-                .to_string();
-            Ok(value)
+            // --no-newline makes stdout exactly the secret, so multi-line
+            // secrets such as SSH keys keep their exact bytes.
+            Ok(String::from_utf8_lossy(&output.stdout).into_owned())
         } else {
             let stderr = String::from_utf8_lossy(&output.stderr);
             Err(Error::OpFailed(stderr.trim().to_string()))
@@ -156,6 +161,19 @@ impl Client {
             _ => Err(Error::Protocol("unexpected response".to_string())),
         }
     }
+}
+
+/// Whether a reference's value may be served from the cache. One-time
+/// passwords (`?attribute=otp`) change every few seconds.
+fn is_cacheable(reference: &str) -> bool {
+    let Some((_, query)) = reference.split_once('?') else {
+        return true;
+    };
+    !query.split('&').any(|param| {
+        param.split_once('=').is_some_and(|(key, value)| {
+            key.eq_ignore_ascii_case("attribute") && value.eq_ignore_ascii_case("otp")
+        })
+    })
 }
 
 #[cfg(test)]
@@ -213,6 +231,30 @@ mod tests {
         std::env::remove_var("OP_ACCOUNT");
         let result = Client::effective_account(None);
         assert_eq!(result, None);
+    }
+
+    #[test]
+    fn plain_references_are_cacheable() {
+        assert!(is_cacheable("op://vault/item/field"));
+        assert!(is_cacheable("op://vault/item/section/field"));
+    }
+
+    #[test]
+    fn otp_references_are_not_cacheable() {
+        assert!(!is_cacheable(
+            "op://vault/item/one-time password?attribute=otp"
+        ));
+        assert!(!is_cacheable("op://vault/item/field?Attribute=OTP"));
+        assert!(!is_cacheable(
+            "op://vault/item/field?ssh-format=openssh&attribute=otp"
+        ));
+    }
+
+    #[test]
+    fn other_query_parameters_are_cacheable() {
+        assert!(is_cacheable("op://vault/item/key?ssh-format=openssh"));
+        assert!(is_cacheable("op://vault/item/field?attribute=type"));
+        assert!(is_cacheable("op://vault/item/field?other=attribute=otp"));
     }
 
     #[test]

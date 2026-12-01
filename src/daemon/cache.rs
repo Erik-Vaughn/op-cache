@@ -41,13 +41,22 @@ impl Cache {
         self.inner.insert(key.to_string(), value).await;
     }
 
-    pub fn clear(&self) {
+    /// Drop entries that expired or were invalidated. moka only does this
+    /// during cache operations, so without a periodic call an expired secret
+    /// can sit in memory long after its TTL.
+    pub async fn run_pending_tasks(&self) {
+        self.inner.run_pending_tasks().await;
+    }
+
+    pub async fn clear(&self) {
         self.inner.invalidate_all();
+        self.inner.run_pending_tasks().await;
         self.hits.store(0, Ordering::Relaxed);
         self.misses.store(0, Ordering::Relaxed);
     }
 
-    pub fn stats(&self) -> CacheStats {
+    pub async fn stats(&self) -> CacheStats {
+        self.inner.run_pending_tasks().await;
         let hits = self.hits.load(Ordering::Relaxed);
         let misses = self.misses.load(Ordering::Relaxed);
         let total = hits + misses;
@@ -62,5 +71,54 @@ impl Cache {
                 0.0
             },
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    fn secret(value: &str) -> Zeroizing<String> {
+        Zeroizing::new(value.to_string())
+    }
+
+    #[tokio::test]
+    async fn insert_then_get_returns_the_value() {
+        let cache = Cache::new(10, 60);
+        cache.insert("k", secret("v")).await;
+
+        assert_eq!(
+            cache.get("k").await.as_deref().map(String::as_str),
+            Some("v")
+        );
+        assert!(cache.get("missing").await.is_none());
+    }
+
+    #[tokio::test]
+    async fn clear_drops_entries_and_resets_stats() {
+        let cache = Cache::new(10, 60);
+        cache.insert("k", secret("v")).await;
+        assert_eq!(cache.stats().await.entries, 1);
+
+        cache.clear().await;
+
+        assert!(cache.get("k").await.is_none());
+        let stats = cache.stats().await;
+        assert_eq!(stats.entries, 0);
+        assert_eq!(stats.hits, 0);
+    }
+
+    #[tokio::test]
+    async fn maintenance_drops_expired_entries() {
+        let cache = Cache::new(10, 1);
+        cache.insert("k", secret("v")).await;
+        cache.run_pending_tasks().await;
+        assert_eq!(cache.inner.entry_count(), 1);
+
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        cache.run_pending_tasks().await;
+
+        assert_eq!(cache.inner.entry_count(), 0);
     }
 }

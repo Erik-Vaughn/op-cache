@@ -1,5 +1,6 @@
 use std::os::unix::fs::PermissionsExt;
 use std::sync::Arc;
+use std::time::Duration;
 use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::watch;
 use tracing::{debug, error, info, warn};
@@ -10,6 +11,8 @@ use crate::fsutil;
 use crate::protocol::{read_message, write_message, Request, Response};
 
 use super::cache::Cache;
+
+const MAINTENANCE_INTERVAL: Duration = Duration::from_secs(30);
 
 pub struct Server {
     config: Config,
@@ -45,6 +48,17 @@ impl Server {
         }
 
         info!("daemon listening on {:?}", self.config.socket_path);
+
+        // Expired entries are only dropped when moka runs maintenance, so run
+        // it on a timer rather than waiting for the next request.
+        let maintenance_cache = Arc::clone(&self.cache);
+        tokio::spawn(async move {
+            let mut interval = tokio::time::interval(MAINTENANCE_INTERVAL);
+            loop {
+                interval.tick().await;
+                maintenance_cache.run_pending_tasks().await;
+            }
+        });
 
         // Setup shutdown signal
         let (shutdown_tx, mut shutdown_rx) = watch::channel(false);
@@ -160,10 +174,10 @@ async fn handle_request(request: &Request, cache: &Cache) -> Response {
         }
         Request::Ping => Response::Pong,
         Request::ClearCache => {
-            cache.clear();
+            cache.clear().await;
             Response::CacheCleared
         }
-        Request::GetStats => Response::Stats(cache.stats()),
+        Request::GetStats => Response::Stats(cache.stats().await),
         Request::Shutdown => Response::ShuttingDown,
     }
 }

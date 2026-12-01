@@ -1,8 +1,9 @@
 use serde::{Deserialize, Serialize};
+use std::fmt;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use zeroize::Zeroizing;
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub enum Request {
     Get {
         key: String,
@@ -17,7 +18,7 @@ pub enum Request {
     Shutdown,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub enum Response {
     Hit { value: Zeroizing<String> },
     Miss,
@@ -26,6 +27,49 @@ pub enum Response {
     CacheCleared,
     Stats(CacheStats),
     ShuttingDown,
+}
+
+// Debug is written by hand so a logged message never contains a secret value.
+impl fmt::Debug for Request {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Request::Get { key } => f.debug_struct("Get").field("key", key).finish(),
+            Request::Set { key, value } => f
+                .debug_struct("Set")
+                .field("key", key)
+                .field("value", &Redacted(value.len()))
+                .finish(),
+            Request::Ping => f.write_str("Ping"),
+            Request::ClearCache => f.write_str("ClearCache"),
+            Request::GetStats => f.write_str("GetStats"),
+            Request::Shutdown => f.write_str("Shutdown"),
+        }
+    }
+}
+
+impl fmt::Debug for Response {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Response::Hit { value } => f
+                .debug_struct("Hit")
+                .field("value", &Redacted(value.len()))
+                .finish(),
+            Response::Miss => f.write_str("Miss"),
+            Response::Stored => f.write_str("Stored"),
+            Response::Pong => f.write_str("Pong"),
+            Response::CacheCleared => f.write_str("CacheCleared"),
+            Response::Stats(stats) => f.debug_tuple("Stats").field(stats).finish(),
+            Response::ShuttingDown => f.write_str("ShuttingDown"),
+        }
+    }
+}
+
+struct Redacted(usize);
+
+impl fmt::Debug for Redacted {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "<redacted {} bytes>", self.0)
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -107,6 +151,27 @@ fn encode<T: Serialize>(msg: &T) -> std::io::Result<Zeroizing<Vec<u8>>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn debug_output_never_contains_the_secret() {
+        let set = Request::Set {
+            key: "abc".into(),
+            value: Zeroizing::new("hunter2-secret".into()),
+        };
+        let hit = Response::Hit {
+            value: Zeroizing::new("hunter2-secret".into()),
+        };
+
+        for text in [format!("{:?}", set), format!("{:#?}", hit)] {
+            assert!(!text.contains("hunter2"), "leaked: {}", text);
+            assert!(
+                text.contains("<redacted 14 bytes>"),
+                "missing marker: {}",
+                text
+            );
+        }
+        assert!(format!("{:?}", set).contains("abc"));
+    }
 
     #[test]
     fn encode_allocates_exactly_the_serialized_size() {

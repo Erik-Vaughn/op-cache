@@ -147,6 +147,22 @@ pub fn open_private_file(path: &Path) -> io::Result<File> {
     Ok(file)
 }
 
+/// Take an exclusive advisory lock on `file` without blocking. Returns
+/// `Ok(false)` if another open file description already holds it. The lock is
+/// released when `file` is closed or the process exits.
+pub fn try_lock_exclusive(file: &File) -> io::Result<bool> {
+    // SAFETY: the fd is valid for the lifetime of `file`.
+    if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
+        return Ok(true);
+    }
+    let err = io::Error::last_os_error();
+    if err.kind() == io::ErrorKind::WouldBlock {
+        Ok(false)
+    } else {
+        Err(err)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -181,6 +197,21 @@ mod tests {
         let file = File::open("/dev/null").unwrap();
         assert!(peer_uid(&file).is_err());
         assert!(matches!(verify_peer(&file), Err(Error::UntrustedPeer(_))));
+    }
+
+    #[test]
+    fn second_lock_attempt_fails_until_first_is_closed() {
+        let dir = dir_with_mode(0o700);
+        let path = dir.path().join("pid");
+
+        let first = open_private_file(&path).unwrap();
+        assert!(try_lock_exclusive(&first).unwrap());
+
+        let second = open_private_file(&path).unwrap();
+        assert!(!try_lock_exclusive(&second).unwrap());
+
+        drop(first);
+        assert!(try_lock_exclusive(&second).unwrap());
     }
 
     #[test]

@@ -45,7 +45,7 @@ fn socket_path_for(xdg_runtime_dir: Option<OsString>, euid: u32) -> PathBuf {
 }
 
 fn default_ttl_seconds() -> u64 {
-    86400 // 24 hours
+    900 // 15 minutes
 }
 
 fn default_max_entries() -> u64 {
