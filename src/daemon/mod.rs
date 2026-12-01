@@ -126,13 +126,61 @@ fn harden_process(config: &Config) {
     }
 
     if config.lock_memory {
-        // SAFETY: mlockall only takes flags.
-        if unsafe { libc::mlockall(libc::MCL_CURRENT | libc::MCL_FUTURE) } != 0 {
+        lock_all_memory();
+    }
+}
+
+/// Lock all current and future pages so secrets never reach swap. With
+/// MCL_FUTURE every later allocation must be locked too, and an allocation
+/// past a finite RLIMIT_MEMLOCK fails and aborts the daemon, so lock only
+/// when the limit can be made unlimited.
+fn lock_all_memory() {
+    let mut limit = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: `limit` is a valid, writable rlimit for the call.
+    if unsafe { libc::getrlimit(libc::RLIMIT_MEMLOCK, &mut limit) } != 0 {
+        warn!(
+            "lock_memory is set but RLIMIT_MEMLOCK could not be read: {}; memory is not locked",
+            std::io::Error::last_os_error()
+        );
+        return;
+    }
+
+    if limit.rlim_max != libc::RLIM_INFINITY {
+        warn!(
+            "lock_memory is set but the RLIMIT_MEMLOCK hard limit is {} KiB, not unlimited; \
+             memory is not locked",
+            limit.rlim_max / 1024
+        );
+        return;
+    }
+
+    if limit.rlim_cur != libc::RLIM_INFINITY {
+        let unlimited = libc::rlimit {
+            rlim_cur: libc::RLIM_INFINITY,
+            rlim_max: libc::RLIM_INFINITY,
+        };
+        // SAFETY: `unlimited` is a valid rlimit that lives for the call.
+        if unsafe { libc::setrlimit(libc::RLIMIT_MEMLOCK, &unlimited) } != 0 {
             warn!(
-                "lock_memory is set but mlockall failed: {}",
+                "lock_memory is set but RLIMIT_MEMLOCK could not be raised to unlimited: {}; \
+                 memory is not locked",
                 std::io::Error::last_os_error()
             );
+            return;
         }
+    }
+
+    // SAFETY: mlockall only takes flags.
+    if unsafe { libc::mlockall(libc::MCL_CURRENT | libc::MCL_FUTURE) } != 0 {
+        warn!(
+            "lock_memory is set but mlockall failed: {}",
+            std::io::Error::last_os_error()
+        );
+    } else {
+        info!("locked all daemon memory");
     }
 }
 

@@ -20,8 +20,9 @@ pub struct Config {
     #[serde(default = "default_op_timeout_seconds")]
     pub op_timeout_seconds: u64,
 
-    /// Lock the daemon's memory so secrets are never swapped to disk. Off by
-    /// default: it fails when it exceeds RLIMIT_MEMLOCK (often 8 MiB).
+    /// Lock the daemon's memory so secrets are never swapped to disk. Takes
+    /// effect only when the RLIMIT_MEMLOCK hard limit is unlimited; otherwise
+    /// the daemon logs a warning and runs unlocked.
     #[serde(default)]
     pub lock_memory: bool,
 }

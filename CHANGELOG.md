@@ -5,7 +5,7 @@
 ### Security
 - The socket, pid file, and log file now live in a private per-user directory (`$XDG_RUNTIME_DIR/op-cache`, falling back to `/tmp/op-cache-<uid>`) instead of `/tmp`. The directory is created 0700 and a socket directory that is a symlink, owned by another user, or writable by others is refused. The pid and log files are opened 0600 with `O_NOFOLLOW`.
 - The client and daemon verify the socket peer's UID before exchanging secrets.
-- Cached values and wire buffers are zeroized. The daemon disables core dumps, marks itself non-dumpable, and can `mlockall` with `lock_memory: true`.
+- Cached values and wire buffers are zeroized. The daemon disables core dumps, marks itself non-dumpable, and can `mlockall` with `lock_memory: true` when `RLIMIT_MEMLOCK` is unlimited (otherwise it logs a warning and runs unlocked).
 - Secret values are redacted from `Debug` output (the foreground daemon logged them at debug level).
 - Expired and cleared entries are dropped by a 30-second maintenance task and by `clear`/`stats`.
 

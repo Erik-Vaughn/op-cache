@@ -119,7 +119,7 @@ All settings are optional - sensible defaults are used.
 
 The socket, pid file, and log file live in the same directory. It must be owned by you and not writable by anyone else (a `/tmp/op-cache.sock` path from an older config is refused for that reason). `op-cache` creates the default directory with mode 0700.
 
-`lock_memory: true` fails with a warning if the daemon needs more than `RLIMIT_MEMLOCK` (8 MiB on many systems); raise that limit (for example `LimitMEMLOCK=` in a systemd unit or `ulimit -l`) if you want it.
+`lock_memory: true` only takes effect when the `RLIMIT_MEMLOCK` hard limit is unlimited, because every secret the daemon later receives must be locked too. With a finite limit (8 MiB on many systems) the daemon writes a warning to its log file and runs unlocked. To use it, make the limit unlimited, for example with `LimitMEMLOCK=infinity` in a systemd unit or a `memlock unlimited` line in `/etc/security/limits.conf`.
 
 ## Performance
 
