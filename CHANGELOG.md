@@ -16,6 +16,7 @@
 - A running daemon is detected by connecting to its socket instead of checking the pid, so a stale or recycled pid no longer blocks a restart.
 
 ### Fixed
+- The daemon only removes a leftover socket at `socket_path`. If a regular file, directory, or symlink is there, it refuses to start instead of deleting it.
 - Two daemons can no longer be started at once; the pid file is locked, and a second daemon exits without replacing the first one's socket.
 
 ## 0.2.0

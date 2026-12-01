@@ -4,7 +4,7 @@
 use std::fs::{self, DirBuilder, File, OpenOptions, Permissions};
 use std::io;
 use std::os::fd::AsRawFd;
-use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::Path;
 
 use crate::error::Error;
@@ -130,6 +130,40 @@ fn check_dir_attributes(
         dir.display(),
         reason
     )))
+}
+
+/// Remove a leftover socket at `path` so a new one can be bound. Anything
+/// else at `path` (a regular file, directory, or symlink) is left alone and
+/// reported as an error, so a mistyped `socket_path` cannot delete user data.
+pub fn remove_stale_socket(path: &Path) -> Result<(), Error> {
+    let meta = match fs::symlink_metadata(path) {
+        Ok(meta) => meta,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => {
+            return Err(Error::Internal(format!(
+                "failed to inspect {}: {}",
+                path.display(),
+                e
+            )))
+        }
+    };
+
+    if !meta.file_type().is_socket() {
+        return Err(Error::Internal(format!(
+            "refusing to remove {}: it exists and is not a socket",
+            path.display()
+        )));
+    }
+
+    match fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(Error::Internal(format!(
+            "failed to remove stale socket {}: {}",
+            path.display(),
+            e
+        ))),
+    }
 }
 
 /// Open `path` for writing with mode 0600, refusing to follow a symlink at the
@@ -286,6 +320,59 @@ mod tests {
         assert!(
             matches!(result, Err(Error::ConnectionFailed(e)) if e.kind() == io::ErrorKind::NotFound)
         );
+    }
+
+    #[test]
+    fn remove_stale_socket_accepts_missing_path() {
+        let dir = dir_with_mode(0o700);
+        assert!(remove_stale_socket(&dir.path().join("none")).is_ok());
+    }
+
+    #[test]
+    fn remove_stale_socket_removes_a_socket() {
+        let dir = dir_with_mode(0o700);
+        let path = dir.path().join("s.sock");
+        drop(std::os::unix::net::UnixListener::bind(&path).unwrap());
+        assert!(path.exists());
+
+        remove_stale_socket(&path).unwrap();
+
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn remove_stale_socket_refuses_regular_file() {
+        let dir = dir_with_mode(0o700);
+        let path = dir.path().join("f");
+        fs::write(&path, "keep").unwrap();
+
+        let result = remove_stale_socket(&path);
+
+        assert!(matches!(result, Err(Error::Internal(m)) if m.contains("not a socket")));
+        assert_eq!(fs::read_to_string(&path).unwrap(), "keep");
+    }
+
+    #[test]
+    fn remove_stale_socket_refuses_symlink() {
+        let dir = dir_with_mode(0o700);
+        let target = dir.path().join("target");
+        fs::write(&target, "keep").unwrap();
+        let link = dir.path().join("link");
+        symlink(&target, &link).unwrap();
+
+        assert!(remove_stale_socket(&link).is_err());
+        assert!(fs::symlink_metadata(&link).is_ok());
+        assert_eq!(fs::read_to_string(&target).unwrap(), "keep");
+    }
+
+    #[test]
+    fn remove_stale_socket_refuses_directory() {
+        let dir = dir_with_mode(0o700);
+        let sub = dir.path().join("sub");
+        fs::create_dir(&sub).unwrap();
+
+        assert!(remove_stale_socket(&sub).is_err());
+        assert!(sub.is_dir());
     }
 
     #[test]

@@ -27,8 +27,8 @@ impl Server {
     }
 
     pub async fn run(&self) -> Result<(), Error> {
-        // Remove existing socket if present
-        let _ = std::fs::remove_file(&self.config.socket_path);
+        // Remove a leftover socket, but never anything that is not a socket.
+        fsutil::remove_stale_socket(&self.config.socket_path)?;
 
         // Set restrictive umask before binding to avoid permission race window
         let old_umask = unsafe { libc::umask(0o177) };
