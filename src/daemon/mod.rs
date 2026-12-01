@@ -1,7 +1,9 @@
 pub mod cache;
 pub mod server;
 
+use std::fs::File;
 use std::io::Write;
+use std::os::fd::AsRawFd;
 
 use fork::{daemon, Fork};
 use tracing::{info, warn};
@@ -21,7 +23,9 @@ pub fn daemonize(config: Config) -> Result<(), Error> {
     // Validate before forking so a failure reaches the terminal.
     fsutil::ensure_private_dir(config.socket_dir())?;
 
-    match daemon(false, false) {
+    // Keep stdin, stdout, and stderr open across the fork; `run_daemon`
+    // redirects them once the log file is open.
+    match daemon(false, true) {
         Ok(Fork::Parent(_)) => {
             // Parent exits immediately
             Ok(())
@@ -44,33 +48,57 @@ pub fn run_foreground(config: Config) -> Result<(), Error> {
         )
         .init();
 
+    let _pid_lock = lock_pid_file(&config)?;
     run_daemon_inner(config)
 }
 
 fn run_daemon(config: Config) -> Result<(), Error> {
-    // Setup logging to file
-    let log_path = config.log_path();
-    let file = fsutil::open_private_file(&log_path)
-        .and_then(|file| file.set_len(0).map(|()| file))
-        .map_err(|e| Error::Internal(format!("failed to create log file: {}", e)))?;
+    // Until stdio is redirected, an error here still reaches the terminal of
+    // the client that started the daemon.
+    let log = fsutil::open_private_file(&config.log_path())
+        .map_err(|e| Error::Internal(format!("failed to open log file: {}", e)))?;
+    redirect_stdio(&log)
+        .map_err(|e| Error::Internal(format!("failed to redirect output to the log: {}", e)))?;
 
     tracing_subscriber::fmt()
-        .with_writer(std::sync::Mutex::new(file))
+        .with_writer(std::io::stderr)
         .with_env_filter(
             EnvFilter::from_default_env().add_directive("op_cache=info".parse().unwrap()),
         )
         .init();
 
+    // Only the daemon that wins the lock clears the previous run's log; one
+    // that loses appends its error to the running daemon's log instead.
+    let _pid_lock = lock_pid_file(&config)?;
+    log.set_len(0)
+        .map_err(|e| Error::Internal(format!("failed to truncate log file: {}", e)))?;
+
     run_daemon_inner(config)
 }
 
-fn run_daemon_inner(config: Config) -> Result<(), Error> {
-    harden_process(&config);
+/// Point stdin at /dev/null and stdout and stderr at `log`. The daemon then
+/// stops holding the client's terminal or pipe open, and what it prints
+/// (returned errors, panics, allocation-failure aborts) lands in the log.
+fn redirect_stdio(log: &File) -> std::io::Result<()> {
+    let null = File::open("/dev/null")?;
+    for (source, target) in [
+        (null.as_raw_fd(), libc::STDIN_FILENO),
+        (log.as_raw_fd(), libc::STDOUT_FILENO),
+        (log.as_raw_fd(), libc::STDERR_FILENO),
+    ] {
+        // SAFETY: both fds are open for the duration of the call.
+        if unsafe { libc::dup2(source, target) } == -1 {
+            return Err(std::io::Error::last_os_error());
+        }
+    }
+    Ok(())
+}
 
-    // The pid file doubles as a lock so only one daemon runs. Take it before
-    // touching the socket, and hold it (by keeping `pid_file` open) until exit.
-    let pid_path = config.pid_path();
-    let mut pid_file = fsutil::open_private_file(&pid_path)
+/// Take the pid file lock that keeps a second daemon from starting and write
+/// this process's pid into it. The lock lasts as long as the returned file
+/// stays open, so callers hold it until the daemon exits.
+fn lock_pid_file(config: &Config) -> Result<File, Error> {
+    let mut pid_file = fsutil::open_private_file(&config.pid_path())
         .map_err(|e| Error::Internal(format!("failed to open pid file: {}", e)))?;
     if !fsutil::try_lock_exclusive(&pid_file)
         .map_err(|e| Error::Internal(format!("failed to lock pid file: {}", e)))?
@@ -82,6 +110,12 @@ fn run_daemon_inner(config: Config) -> Result<(), Error> {
         .map_err(|e| Error::Internal(format!("failed to truncate pid file: {}", e)))?;
     writeln!(pid_file, "{}", std::process::id())
         .map_err(|e| Error::Internal(format!("failed to write pid: {}", e)))?;
+    Ok(pid_file)
+}
+
+/// Run the server. The caller must already hold the pid file lock.
+fn run_daemon_inner(config: Config) -> Result<(), Error> {
+    harden_process(&config);
 
     info!("daemon starting with pid {}", std::process::id());
 
@@ -246,5 +280,20 @@ mod tests {
         std::fs::write(config.pid_path(), format!("{}\n", std::process::id())).unwrap();
 
         assert!(!is_running(&config));
+    }
+
+    #[test]
+    fn pid_lock_is_exclusive() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = config_in(dir.path());
+
+        let _held = lock_pid_file(&config).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(config.pid_path()).unwrap(),
+            format!("{}\n", std::process::id())
+        );
+
+        let err = lock_pid_file(&config).unwrap_err();
+        assert!(err.to_string().contains("another daemon is already running"));
     }
 }

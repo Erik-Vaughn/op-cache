@@ -17,7 +17,8 @@
 
 ### Fixed
 - The daemon only removes a leftover socket at `socket_path`. If a regular file, directory, or symlink is there, it refuses to start instead of deleting it.
-- Two daemons can no longer be started at once; the pid file is locked, and a second daemon exits without replacing the first one's socket.
+- Two daemons can no longer be started at once; the pid file is locked, and a second daemon exits without replacing the first one's socket or clearing its log.
+- Errors that stop the background daemon from starting are written to its log file, and the client's timeout error names that file.
 
 ## 0.2.0
 

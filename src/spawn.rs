@@ -49,5 +49,5 @@ fn wait_for_daemon(config: &Config) -> Result<(), Error> {
         std::thread::sleep(POLL_INTERVAL);
     }
 
-    Err(Error::DaemonStartTimeout)
+    Err(Error::DaemonStartTimeout(config.log_path()))
 }

@@ -168,10 +168,11 @@ pub fn remove_stale_socket(path: &Path) -> Result<(), Error> {
 
 /// Open `path` for writing with mode 0600, refusing to follow a symlink at the
 /// final component. The file is not truncated; callers truncate once they
-/// hold whatever lock they need.
+/// hold whatever lock they need. Writes always append, so after a truncation
+/// they start at the beginning instead of past a run of zero bytes.
 pub fn open_private_file(path: &Path) -> io::Result<File> {
     let file = OpenOptions::new()
-        .write(true)
+        .append(true)
         .create(true)
         .mode(0o600)
         .custom_flags(libc::O_NOFOLLOW)
@@ -407,5 +408,20 @@ mod tests {
 
         assert!(open_private_file(&link).is_err());
         assert_eq!(fs::read_to_string(&target).unwrap(), "keep");
+    }
+
+    #[test]
+    fn open_private_file_writes_from_start_after_truncation() {
+        use std::io::Write;
+
+        let dir = dir_with_mode(0o700);
+        let path = dir.path().join("f");
+        let mut file = open_private_file(&path).unwrap();
+        file.write_all(b"first run\n").unwrap();
+
+        file.set_len(0).unwrap();
+        file.write_all(b"second\n").unwrap();
+
+        assert_eq!(fs::read_to_string(&path).unwrap(), "second\n");
     }
 }

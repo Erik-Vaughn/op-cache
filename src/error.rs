@@ -1,3 +1,5 @@
+use std::path::PathBuf;
+
 use thiserror::Error;
 
 #[derive(Error, Debug)]
@@ -8,8 +10,8 @@ pub enum Error {
     #[error("failed to spawn daemon: {0}")]
     SpawnFailed(String),
 
-    #[error("daemon failed to start within timeout")]
-    DaemonStartTimeout,
+    #[error("daemon failed to start within timeout; see {} for details", .0.display())]
+    DaemonStartTimeout(PathBuf),
 
     #[error("op command failed: {0}")]
     OpFailed(String),
