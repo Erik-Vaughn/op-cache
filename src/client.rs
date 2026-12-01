@@ -32,10 +32,17 @@ impl Client {
 
     /// Resolve the effective account: explicit flag wins, then OP_ACCOUNT env var.
     fn effective_account(explicit: Option<&str>) -> Option<String> {
+        Self::resolve_account(explicit, std::env::var("OP_ACCOUNT").ok())
+    }
+
+    /// The account to use given the `--account` flag and the value of
+    /// `OP_ACCOUNT`. Taking the value as an argument lets tests check this
+    /// without changing the process environment, which all test threads share.
+    fn resolve_account(explicit: Option<&str>, env_account: Option<String>) -> Option<String> {
         if let Some(acct) = explicit {
             return Some(acct.to_string());
         }
-        std::env::var("OP_ACCOUNT").ok().filter(|v| !v.is_empty())
+        env_account.filter(|v| !v.is_empty())
     }
 
     /// Hash the reference (and optional account) for use as cache key
@@ -188,32 +195,28 @@ mod tests {
 
     #[test]
     fn effective_account_explicit_wins() {
-        std::env::set_var("OP_ACCOUNT", "env.1password.com");
-        let result = Client::effective_account(Some("explicit.1password.com"));
-        std::env::remove_var("OP_ACCOUNT");
+        let result = Client::resolve_account(
+            Some("explicit.1password.com"),
+            Some("env.1password.com".to_string()),
+        );
         assert_eq!(result.as_deref(), Some("explicit.1password.com"));
     }
 
     #[test]
     fn effective_account_falls_back_to_env() {
-        std::env::set_var("OP_ACCOUNT", "env.1password.com");
-        let result = Client::effective_account(None);
-        std::env::remove_var("OP_ACCOUNT");
+        let result = Client::resolve_account(None, Some("env.1password.com".to_string()));
         assert_eq!(result.as_deref(), Some("env.1password.com"));
     }
 
     #[test]
     fn effective_account_none_when_unset() {
-        std::env::remove_var("OP_ACCOUNT");
-        let result = Client::effective_account(None);
+        let result = Client::resolve_account(None, None);
         assert_eq!(result, None);
     }
 
     #[test]
     fn effective_account_ignores_empty_env() {
-        std::env::set_var("OP_ACCOUNT", "");
-        let result = Client::effective_account(None);
-        std::env::remove_var("OP_ACCOUNT");
+        let result = Client::resolve_account(None, Some(String::new()));
         assert_eq!(result, None);
     }
 }
