@@ -2,6 +2,7 @@ use std::time::Duration;
 
 use tokio::net::UnixStream;
 use tokio::process::Command;
+use zeroize::Zeroizing;
 
 use crate::config::Config;
 use crate::error::Error;
@@ -73,7 +74,7 @@ impl Client {
         let response = self.send_request(Request::Get { key: key.clone() }).await?;
 
         match response {
-            Response::Hit { value } => Ok(value),
+            Response::Hit { value } => Ok(String::clone(&value)),
             Response::Miss => {
                 // Cache miss - execute op read ourselves
                 let value = self.execute_op_read(reference, effective.as_deref()).await?;
@@ -82,7 +83,7 @@ impl Client {
                 let _ = self
                     .send_request(Request::Set {
                         key,
-                        value: value.clone(),
+                        value: Zeroizing::new(value.clone()),
                     })
                     .await;
 

@@ -1,11 +1,12 @@
 use moka::future::Cache as MokaCache;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
+use zeroize::Zeroizing;
 
 use crate::protocol::CacheStats;
 
 pub struct Cache {
-    inner: MokaCache<String, String>,
+    inner: MokaCache<String, Zeroizing<String>>,
     hits: AtomicU64,
     misses: AtomicU64,
 }
@@ -24,7 +25,7 @@ impl Cache {
         }
     }
 
-    pub async fn get(&self, key: &str) -> Option<String> {
+    pub async fn get(&self, key: &str) -> Option<Zeroizing<String>> {
         let result = self.inner.get(key).await;
 
         if result.is_some() {
@@ -36,7 +37,7 @@ impl Cache {
         result
     }
 
-    pub async fn insert(&self, key: &str, value: String) {
+    pub async fn insert(&self, key: &str, value: Zeroizing<String>) {
         self.inner.insert(key.to_string(), value).await;
     }
 

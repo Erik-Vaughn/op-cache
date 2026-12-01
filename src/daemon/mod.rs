@@ -4,7 +4,7 @@ pub mod server;
 use std::io::Write;
 
 use fork::{daemon, Fork};
-use tracing::info;
+use tracing::{info, warn};
 use tracing_subscriber::EnvFilter;
 
 use crate::config::Config;
@@ -65,6 +65,8 @@ fn run_daemon(config: Config) -> Result<(), Error> {
 }
 
 fn run_daemon_inner(config: Config) -> Result<(), Error> {
+    harden_process(&config);
+
     // Write PID file
     let pid_path = config.pid_path();
     let mut pid_file = fsutil::open_private_file(&pid_path)
@@ -86,6 +88,44 @@ fn run_daemon_inner(config: Config) -> Result<(), Error> {
         let server = Server::new(config);
         server.run().await
     })
+}
+
+/// Keep secrets out of core dumps, out of ptrace/`/proc/<pid>/mem` reach of
+/// other same-user processes, and (optionally) out of swap. Each step is best
+/// effort: a failure is logged and the daemon keeps running.
+fn harden_process(config: &Config) {
+    let no_core = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: `no_core` is a valid rlimit that lives for the call.
+    if unsafe { libc::setrlimit(libc::RLIMIT_CORE, &no_core) } != 0 {
+        warn!(
+            "could not disable core dumps: {}",
+            std::io::Error::last_os_error()
+        );
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    {
+        // SAFETY: PR_SET_DUMPABLE takes one integer argument.
+        if unsafe { libc::prctl(libc::PR_SET_DUMPABLE, 0, 0, 0, 0) } != 0 {
+            warn!(
+                "could not mark the daemon non-dumpable: {}",
+                std::io::Error::last_os_error()
+            );
+        }
+    }
+
+    if config.lock_memory {
+        // SAFETY: mlockall only takes flags.
+        if unsafe { libc::mlockall(libc::MCL_CURRENT | libc::MCL_FUTURE) } != 0 {
+            warn!(
+                "lock_memory is set but mlockall failed: {}",
+                std::io::Error::last_os_error()
+            );
+        }
+    }
 }
 
 /// Check if daemon is running by checking PID file and process

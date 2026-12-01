@@ -19,6 +19,11 @@ pub struct Config {
 
     #[serde(default = "default_op_timeout_seconds")]
     pub op_timeout_seconds: u64,
+
+    /// Lock the daemon's memory so secrets are never swapped to disk. Off by
+    /// default: it fails when it exceeds RLIMIT_MEMLOCK (often 8 MiB).
+    #[serde(default)]
+    pub lock_memory: bool,
 }
 
 /// Prefer `$XDG_RUNTIME_DIR` (a per-user 0700 tmpfs); otherwise use a
@@ -63,6 +68,7 @@ impl Default for Config {
             max_entries: default_max_entries(),
             op_path: default_op_path(),
             op_timeout_seconds: default_op_timeout_seconds(),
+            lock_memory: false,
         }
     }
 }
