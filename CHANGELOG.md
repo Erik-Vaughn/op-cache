@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+- `read` and `run` no longer fail when the cache daemon can't be started or reached, or doesn't answer within 2 seconds. They print a warning once per command and run `op read` directly. `stats`, `clear`, and `stop` still report the error.
+- Requests to the daemon time out after 2 seconds instead of waiting indefinitely.
+
 ## 0.2.0
 
 ### Added
