@@ -13,6 +13,7 @@ Run `op-cache stop` before upgrading. The default socket has moved from `/tmp/op
 - The daemon is started without any `OP_` environment variables, so it no longer keeps a copy of the starting client's service-account, Connect, or session token.
 - Cached values are wiped from memory as soon as they're cleared, evicted, or replaced, and within 30 seconds of expiring.
 - Update `bytes` to 1.11.1 (GHSA-434x-w66g-qw3r).
+- Update `anyhow`, `tokio`, and `rustix` past unsoundness advisories RUSTSEC-2026-0190, RUSTSEC-2026-0386, and RUSTSEC-2026-0486, and replace the yanked `pin-project-lite` 0.2.16.
 
 ### Changed
 - Default `ttl_seconds` is now 900 (was 86400).
