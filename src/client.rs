@@ -221,14 +221,14 @@ impl Client {
         // nobody will read.
         cmd.kill_on_drop(true);
         let output = tokio::time::timeout(timeout, cmd.output())
-        .await
-        .map_err(|_| {
-            Error::OpFailed(format!(
-                "op read timed out after {}s for {}",
-                self.config.op_timeout_seconds, reference
-            ))
-        })?
-        .map_err(|e| Error::OpFailed(format!("failed to execute op: {}", e)))?;
+            .await
+            .map_err(|_| {
+                Error::OpFailed(format!(
+                    "op read timed out after {}s for {}",
+                    self.config.op_timeout_seconds, reference
+                ))
+            })?
+            .map_err(|e| Error::OpFailed(format!("failed to execute op: {}", e)))?;
 
         if output.status.success() {
             // --no-newline makes stdout exactly the secret, so multi-line

@@ -41,8 +41,8 @@ impl Server {
         let bind_result = UnixListener::bind(&self.config.socket_path);
         unsafe { libc::umask(old_umask) }; // Restore umask
 
-        let listener = bind_result
-            .map_err(|e| Error::Internal(format!("failed to bind socket: {}", e)))?;
+        let listener =
+            bind_result.map_err(|e| Error::Internal(format!("failed to bind socket: {}", e)))?;
 
         // Verify permissions (belt and suspenders)
         if let Err(e) = std::fs::set_permissions(
@@ -50,7 +50,10 @@ impl Server {
             std::fs::Permissions::from_mode(0o600),
         ) {
             let _ = std::fs::remove_file(&self.config.socket_path);
-            return Err(Error::Internal(format!("failed to set socket permissions: {}", e)));
+            return Err(Error::Internal(format!(
+                "failed to set socket permissions: {}",
+                e
+            )));
         }
 
         info!("daemon listening on {:?}", self.config.socket_path);

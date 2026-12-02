@@ -322,6 +322,8 @@ mod tests {
         );
 
         let err = lock_pid_file(&config).unwrap_err();
-        assert!(err.to_string().contains("another daemon is already running"));
+        assert!(err
+            .to_string()
+            .contains("another daemon is already running"));
     }
 }
