@@ -145,7 +145,7 @@ async fn handle_connection(
     cache: Arc<Cache>,
     shutdown_rx: &mut watch::Receiver<bool>,
     shutdown_tx: Arc<watch::Sender<bool>>,
-) -> Result<(), Error> {
+) -> std::io::Result<()> {
     loop {
         tokio::select! {
             result = read_message::<_, Request>(&mut stream) => {
@@ -155,7 +155,7 @@ async fn handle_connection(
                         return Ok(());
                     }
                     Err(e) => {
-                        return Err(Error::Protocol(e.to_string()));
+                        return Err(e);
                     }
                 };
 
@@ -164,9 +164,7 @@ async fn handle_connection(
                 let response = handle_request(&request, &cache);
                 let is_shutdown = matches!(request, Request::Shutdown);
 
-                write_message(&mut stream, &response)
-                    .await
-                    .map_err(Error::RequestFailed)?;
+                write_message(&mut stream, &response).await?;
 
                 if is_shutdown {
                     info!("shutdown request received, signaling main loop");

@@ -7,8 +7,9 @@ pub enum Error {
     #[error("failed to connect to daemon: {0}")]
     ConnectionFailed(std::io::Error),
 
-    /// The connection was made, but sending the request or reading the
-    /// response failed or timed out.
+    /// Sending the request or reading the response failed, or the whole
+    /// exchange, connecting included, didn't finish within the request
+    /// timeout.
     #[error("daemon request failed: {0}")]
     RequestFailed(std::io::Error),
 
@@ -35,10 +36,4 @@ pub enum Error {
 
     #[error("internal error: {0}")]
     Internal(String),
-}
-
-impl From<anyhow::Error> for Error {
-    fn from(e: anyhow::Error) -> Self {
-        Error::Internal(e.to_string())
-    }
 }
