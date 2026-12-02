@@ -12,8 +12,13 @@ const POLL_INTERVAL: Duration = Duration::from_millis(50);
 
 /// Spawn the daemon if not already running
 pub fn ensure_daemon_running(config: &Config) -> Result<(), Error> {
-    // Never talk to a socket in a directory other users can write to.
-    fsutil::ensure_private_dir(config.socket_dir())?;
+    // Never talk to a socket in a directory other users can write to. A
+    // directory that can't be created means the daemon can't be started, so
+    // that is reported as `SpawnFailed`, and `read` falls back to `op`.
+    fsutil::ensure_private_dir(config.socket_dir()).map_err(|e| match e {
+        Error::Internal(msg) => Error::SpawnFailed(msg),
+        other => other,
+    })?;
 
     if daemon::is_running(config) {
         return Ok(());

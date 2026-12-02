@@ -91,8 +91,9 @@ pub fn ensure_private_dir(dir: &Path) -> Result<(), Error> {
 }
 
 /// Verify that `dir` is a real directory (not a symlink) owned by the current
-/// user that no other user can write to. A missing directory is reported as
-/// `Error::ConnectionFailed` with `ErrorKind::NotFound`.
+/// user that no other user can write to. If its metadata can't be read, for
+/// example because it doesn't exist, the error is `Error::ConnectionFailed`,
+/// so a client treats it like a daemon it can't reach.
 pub fn validate_private_dir(dir: &Path) -> Result<(), Error> {
     let meta = fs::symlink_metadata(dir).map_err(Error::ConnectionFailed)?;
     check_dir_attributes(

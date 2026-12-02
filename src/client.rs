@@ -689,6 +689,28 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn read_falls_back_when_socket_dir_cannot_be_created() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("file");
+        std::fs::write(&file, "").unwrap();
+        let client = Client::new(Config {
+            socket_path: file.join("sub").join("op-cache.sock"),
+            op_path: "echo".to_string(),
+            ..Config::default()
+        });
+        assert!(matches!(
+            client.cache_get("key").await,
+            Err(Error::SpawnFailed(m)) if m.contains("failed to create")
+        ));
+
+        let value = client
+            .read_through_cache(REFERENCE, "key".to_string(), None)
+            .await
+            .unwrap();
+        assert_eq!(value, ECHOED);
+    }
+
+    #[tokio::test]
     async fn daemon_closing_without_reply_is_a_request_failure() {
         let dir = tempfile::tempdir().unwrap();
         let client = test_client(&dir, "false");
