@@ -100,7 +100,7 @@ impl Client {
     }
 
     /// Read a secret, using cache if available
-    pub async fn read(&self, reference: &str, account: Option<&str>) -> Result<String, Error> {
+    pub async fn read(&self, reference: &str, account: Option<&str>) -> Result<Vec<u8>, Error> {
         // Validate reference format
         if !reference.starts_with("op://") {
             return Err(Error::InvalidReference(format!(
@@ -131,7 +131,7 @@ impl Client {
         reference: &str,
         key: String,
         account: Option<&str>,
-    ) -> Result<String, Error> {
+    ) -> Result<Vec<u8>, Error> {
         if !self.cache_unavailable.load(Ordering::Relaxed) {
             match self.cache_get(&key).await {
                 Ok(Some(value)) => return Ok(value),
@@ -172,7 +172,7 @@ impl Client {
     }
 
     /// Start the daemon if needed and look `key` up in the cache.
-    async fn cache_get(&self, key: &str) -> Result<Option<String>, Error> {
+    async fn cache_get(&self, key: &str) -> Result<Option<Vec<u8>>, Error> {
         ensure_daemon_running(&self.config)?;
 
         let response = self
@@ -182,7 +182,7 @@ impl Client {
             .await?;
 
         match response {
-            Response::Hit { value } => Ok(Some(String::clone(&value))),
+            Response::Hit { value } => Ok(Some(value.to_vec())),
             Response::Miss => Ok(None),
             _ => Err(Error::Protocol("unexpected response".to_string())),
         }
@@ -193,7 +193,7 @@ impl Client {
         &self,
         reference: &str,
         account: Option<&str>,
-    ) -> Result<String, Error> {
+    ) -> Result<Vec<u8>, Error> {
         let timeout = Duration::from_secs(self.config.op_timeout_seconds);
         let mut cmd = Command::new(&self.config.op_path);
         cmd.arg("read").arg("--no-newline").arg(reference);
@@ -213,7 +213,7 @@ impl Client {
         if output.status.success() {
             // --no-newline makes stdout exactly the secret, so multi-line
             // secrets such as SSH keys keep their exact bytes.
-            Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+            Ok(output.stdout)
         } else {
             let stderr = String::from_utf8_lossy(&output.stderr);
             Err(Error::OpFailed(stderr.trim().to_string()))
@@ -525,7 +525,7 @@ mod tests {
 
     /// What `read` returns when `op_path` is `echo`: its arguments and a
     /// newline, because `op read` output is passed through untrimmed.
-    const ECHOED: &str = "read --no-newline op://vault/item/field\n";
+    const ECHOED: &[u8] = b"read --no-newline op://vault/item/field\n";
 
     /// A client whose daemon socket is in `dir`. Tests never start a daemon
     /// (see `spawn::spawn_daemon`), so with no listener in `dir` the cache is
@@ -605,7 +605,7 @@ mod tests {
                     continue;
                 };
                 let hit = Response::Hit {
-                    value: Zeroizing::new("cached".to_string()),
+                    value: Zeroizing::new(b"cached".to_vec()),
                 };
                 write_message(&mut stream, &hit).await.unwrap();
             }
@@ -615,6 +615,6 @@ mod tests {
             .read_through_cache(REFERENCE, "key".to_string(), None)
             .await
             .unwrap();
-        assert_eq!(value, "cached");
+        assert_eq!(value, b"cached");
     }
 }

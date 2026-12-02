@@ -42,7 +42,7 @@ op-cache stop
 
 ### Running Commands with Secrets
 
-`op-cache run` scans your environment for variables with `op://` values, resolves them all concurrently through the cache, then replaces the current process with your command (via `exec`). If any resolution fails, the command is aborted.
+`op-cache run` scans your environment for variables with `op://` values, resolves them all concurrently through the cache, then replaces the current process with your command (via `exec`). If any resolution fails, the command is aborted. Variables whose names or values aren't valid UTF-8 are passed through unchanged.
 
 ```bash
 # Run a command with secrets in env vars

@@ -24,6 +24,8 @@
 - The daemon only removes a leftover socket at `socket_path`. If a regular file, directory, or symlink is there, it refuses to start instead of deleting it.
 - Two daemons can no longer be started at once; the pid file is locked, and a second daemon exits without replacing the first one's socket or clearing its log.
 - Errors that stop the background daemon from starting are written to its log file, and the client's timeout error names that file.
+- `read` and `run` no longer alter secret values that aren't valid UTF-8, such as binary file attachments. Invalid bytes were replaced with U+FFFD before the value was returned and cached.
+- `run` passes environment variables whose names or values aren't valid UTF-8 to the command unchanged instead of dropping them. It stops with an error naming the variable if an `op://` reference isn't valid UTF-8 or a secret contains a NUL byte.
 
 ## 0.2.0
 

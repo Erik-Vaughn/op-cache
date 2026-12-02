@@ -6,7 +6,7 @@ use zeroize::Zeroizing;
 use crate::protocol::CacheStats;
 
 pub struct Cache {
-    inner: MokaCache<String, Zeroizing<String>>,
+    inner: MokaCache<String, Zeroizing<Vec<u8>>>,
     hits: AtomicU64,
     misses: AtomicU64,
 }
@@ -25,7 +25,7 @@ impl Cache {
         }
     }
 
-    pub async fn get(&self, key: &str) -> Option<Zeroizing<String>> {
+    pub async fn get(&self, key: &str) -> Option<Zeroizing<Vec<u8>>> {
         let result = self.inner.get(key).await;
 
         if result.is_some() {
@@ -37,7 +37,7 @@ impl Cache {
         result
     }
 
-    pub async fn insert(&self, key: &str, value: Zeroizing<String>) {
+    pub async fn insert(&self, key: &str, value: Zeroizing<Vec<u8>>) {
         self.inner.insert(key.to_string(), value).await;
     }
 
@@ -79,18 +79,18 @@ mod tests {
     use super::*;
     use std::time::Duration;
 
-    fn secret(value: &str) -> Zeroizing<String> {
-        Zeroizing::new(value.to_string())
+    fn secret(value: &[u8]) -> Zeroizing<Vec<u8>> {
+        Zeroizing::new(value.to_vec())
     }
 
     #[tokio::test]
     async fn insert_then_get_returns_the_value() {
         let cache = Cache::new(10, 60);
-        cache.insert("k", secret("v")).await;
+        cache.insert("k", secret(b"v")).await;
 
         assert_eq!(
-            cache.get("k").await.as_deref().map(String::as_str),
-            Some("v")
+            cache.get("k").await.as_deref().map(Vec::as_slice),
+            Some(&b"v"[..])
         );
         assert!(cache.get("missing").await.is_none());
     }
@@ -98,7 +98,7 @@ mod tests {
     #[tokio::test]
     async fn clear_drops_entries_and_resets_stats() {
         let cache = Cache::new(10, 60);
-        cache.insert("k", secret("v")).await;
+        cache.insert("k", secret(b"v")).await;
         assert_eq!(cache.stats().await.entries, 1);
 
         cache.clear().await;
@@ -112,7 +112,7 @@ mod tests {
     #[tokio::test]
     async fn maintenance_drops_expired_entries() {
         let cache = Cache::new(10, 1);
-        cache.insert("k", secret("v")).await;
+        cache.insert("k", secret(b"v")).await;
         cache.run_pending_tasks().await;
         assert_eq!(cache.inner.entry_count(), 1);
 
