@@ -5,7 +5,12 @@ use thiserror::Error;
 #[derive(Error, Debug)]
 pub enum Error {
     #[error("failed to connect to daemon: {0}")]
-    ConnectionFailed(#[from] std::io::Error),
+    ConnectionFailed(std::io::Error),
+
+    /// The connection was made, but sending the request or reading the
+    /// response failed or timed out.
+    #[error("daemon request failed: {0}")]
+    RequestFailed(std::io::Error),
 
     #[error("failed to spawn daemon: {0}")]
     SpawnFailed(String),

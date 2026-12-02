@@ -129,16 +129,8 @@ fn cmd_stop(config: Config) -> Result<()> {
 
     rt.block_on(async {
         let client = Client::new(config);
-        match client.stop().await {
-            Ok(()) => println!("daemon stopped"),
-            Err(e) => {
-                if e.to_string().contains("Connection reset") {
-                    println!("daemon stopped");
-                } else {
-                    return Err(e.into());
-                }
-            }
-        }
+        client.stop().await?;
+        println!("daemon stopped");
         Ok(())
     })
 }

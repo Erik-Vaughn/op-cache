@@ -43,14 +43,18 @@ impl Client {
     async fn send_request(&self, request: Request) -> Result<Response, Error> {
         let exchange = async {
             let mut stream = self.connect().await?;
-            write_message(&mut stream, &request).await?;
-            let response: Response = read_message(&mut stream).await?;
+            write_message(&mut stream, &request)
+                .await
+                .map_err(Error::RequestFailed)?;
+            let response: Response = read_message(&mut stream)
+                .await
+                .map_err(Error::RequestFailed)?;
             Ok::<_, Error>(response)
         };
         tokio::time::timeout(REQUEST_TIMEOUT, exchange)
             .await
             .map_err(|_| {
-                Error::ConnectionFailed(std::io::Error::new(
+                Error::RequestFailed(std::io::Error::new(
                     std::io::ErrorKind::TimedOut,
                     format!(
                         "daemon did not respond within {}s",
@@ -148,14 +152,19 @@ impl Client {
 
                     return Ok(value);
                 }
-                // Only errors that mean the daemon can't be started or
-                // reached fall back to `op`. Any other error is returned, so
-                // a new kind of error fails closed.
+                // Fall back to `op` only when the cache can't be used: the
+                // daemon can't be started or reached, doesn't answer properly,
+                // or its socket directory isn't safe. The directory is checked
+                // before connecting, so nothing has been sent. A socket served
+                // by another user's process is returned as an error, and so is
+                // any other error, so a new kind of error fails closed.
                 Err(
                     e @ (Error::ConnectionFailed(_)
+                    | Error::RequestFailed(_)
                     | Error::SpawnFailed(_)
                     | Error::DaemonStartTimeout(_)
-                    | Error::Protocol(_)),
+                    | Error::Protocol(_)
+                    | Error::InsecurePath(_)),
                 ) => {
                     if !self.cache_unavailable.swap(true, Ordering::Relaxed) {
                         eprintln!(
@@ -616,5 +625,45 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(value, b"cached");
+    }
+
+    #[tokio::test]
+    async fn read_falls_back_when_socket_dir_is_insecure() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o777)).unwrap();
+        let client = test_client(&dir, "echo");
+        assert!(matches!(
+            client.cache_get("key").await,
+            Err(Error::InsecurePath(_))
+        ));
+
+        let value = client
+            .read_through_cache(REFERENCE, "key".to_string(), None)
+            .await
+            .unwrap();
+        assert_eq!(value, ECHOED);
+    }
+
+    #[tokio::test]
+    async fn daemon_closing_without_reply_is_a_request_failure() {
+        let dir = tempfile::tempdir().unwrap();
+        let client = test_client(&dir, "false");
+        let listener = tokio::net::UnixListener::bind(&client.config.socket_path).unwrap();
+        tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                // Read the request, then close the connection without answering.
+                let _ = read_message::<_, Request>(&mut stream).await;
+            }
+        });
+
+        let result = client.send_request(Request::Ping).await;
+
+        assert!(
+            matches!(&result, Err(Error::RequestFailed(e)) if e.kind() == std::io::ErrorKind::UnexpectedEof),
+            "{:?}",
+            result
+        );
     }
 }

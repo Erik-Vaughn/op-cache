@@ -156,7 +156,9 @@ async fn handle_connection(
                 let response = handle_request(&request, &cache).await;
                 let is_shutdown = matches!(request, Request::Shutdown);
 
-                write_message(&mut stream, &response).await?;
+                write_message(&mut stream, &response)
+                    .await
+                    .map_err(Error::RequestFailed)?;
 
                 if is_shutdown {
                     info!("shutdown request received, signaling main loop");
