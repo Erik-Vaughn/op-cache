@@ -242,11 +242,32 @@ pub fn get_pid(config: &Config) -> Option<i32> {
 mod tests {
     use super::*;
     use std::os::unix::net::UnixListener;
+    use std::path::Path;
 
-    fn config_in(dir: &std::path::Path) -> Config {
+    fn config_in(dir: &Path) -> Config {
         Config {
             socket_path: dir.join("op-cache.sock"),
             ..Config::default()
+        }
+    }
+
+    /// Create a socket file with nothing listening on it, which is what a
+    /// daemon that crashed leaves behind. Binding a listener and closing it
+    /// isn't enough: a process another test starts at that moment can hold a
+    /// copy of the listener until it runs its program, and while it does,
+    /// connecting succeeds.
+    ///
+    /// Linux and Android only: other systems, such as macOS, may not let
+    /// `mknod` create a socket file.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    fn create_stale_socket(path: &Path) {
+        use std::ffi::CString;
+        use std::os::unix::ffi::OsStrExt;
+
+        let path = CString::new(path.as_os_str().as_bytes()).unwrap();
+        // SAFETY: `path` is a NUL-terminated string that lives for the call.
+        if unsafe { libc::mknod(path.as_ptr(), libc::S_IFSOCK | 0o600, 0) } != 0 {
+            panic!("mknod failed: {}", std::io::Error::last_os_error());
         }
     }
 
@@ -265,12 +286,17 @@ mod tests {
         assert!(is_running(&config));
     }
 
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     #[test]
     fn not_running_when_only_a_stale_socket_file_remains() {
+        use std::os::unix::fs::FileTypeExt;
+
         let dir = tempfile::tempdir().unwrap();
         let config = config_in(dir.path());
-        drop(UnixListener::bind(&config.socket_path).unwrap());
+        create_stale_socket(&config.socket_path);
         assert!(config.socket_path.exists());
+        let meta = std::fs::symlink_metadata(&config.socket_path).unwrap();
+        assert!(meta.file_type().is_socket());
 
         assert!(!is_running(&config));
     }
