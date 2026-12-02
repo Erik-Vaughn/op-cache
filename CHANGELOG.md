@@ -15,6 +15,8 @@
 - References with `?attribute=otp` (or the short form `?attr=otp`) are never cached.
 - `op read` is called with `--no-newline` and its output is no longer trimmed, so multi-line secrets keep their exact bytes.
 - A running daemon is detected by connecting to its socket instead of checking the pid, so a stale or recycled pid no longer blocks a restart.
+- `read` and `run` no longer fail when the cache daemon can't be started or reached, or doesn't answer within 2 seconds. They print a warning once per command and run `op read` directly. `stats`, `clear`, and `stop` still report the error.
+- Requests to the daemon time out after 2 seconds instead of waiting indefinitely.
 
 ### Fixed
 - Cache entries are now also partitioned by service-account token (`OP_SERVICE_ACCOUNT_TOKEN`), Connect server (`OP_CONNECT_HOST` and `OP_CONNECT_TOKEN`), and config directory (`OP_CONFIG_DIR`), so a value read under one 1Password identity is never served under another. The daemon receives only a hash of these settings. Because the cache key format changed, entries cached by an earlier version are not reused.

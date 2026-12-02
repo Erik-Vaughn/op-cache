@@ -98,6 +98,7 @@ Cache Statistics:
 2. On cache hit: return immediately (~1-2ms)
 3. On cache miss: client runs `op read`, stores result in cache, returns value
 4. Daemon is auto-started on first use
+5. If the daemon can't be started or doesn't answer within 2 seconds, the client prints a warning and runs `op read` directly, so a broken cache never breaks a read
 
 The client (not the daemon) executes `op read`. This ensures proper access to your desktop session and 1Password app integration.
 

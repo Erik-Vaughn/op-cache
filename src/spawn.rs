@@ -1,4 +1,3 @@
-use std::process::Command;
 use std::time::{Duration, Instant};
 
 use crate::config::Config;
@@ -22,17 +21,27 @@ pub fn ensure_daemon_running(config: &Config) -> Result<(), Error> {
     wait_for_daemon(config)
 }
 
+#[cfg(not(test))]
 fn spawn_daemon() -> Result<(), Error> {
     let exe_path = std::env::current_exe()
         .map_err(|e| Error::SpawnFailed(format!("failed to get executable path: {}", e)))?;
 
     // Spawn the daemon process - it will fork and daemonize itself
-    Command::new(exe_path)
+    std::process::Command::new(exe_path)
         .arg("daemon")
         .spawn()
         .map_err(|e| Error::SpawnFailed(format!("failed to spawn daemon: {}", e)))?;
 
     Ok(())
+}
+
+/// Under `cargo test`, `current_exe()` is the test binary, and running it
+/// with `daemon` runs every test whose name contains "daemon" instead of
+/// starting one. Some of those tests reach this function themselves, so each
+/// run would start another. Tests therefore never start a daemon.
+#[cfg(test)]
+fn spawn_daemon() -> Result<(), Error> {
+    Err(Error::SpawnFailed("tests never start a daemon".to_string()))
 }
 
 fn wait_for_daemon(config: &Config) -> Result<(), Error> {
