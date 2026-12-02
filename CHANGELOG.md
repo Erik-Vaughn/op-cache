@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+### Upgrading from 0.2.0
+Run `op-cache stop` before upgrading. The default socket has moved from `/tmp/op-cache.sock`, so the new version can't reach a daemon started by 0.2.0, which would otherwise keep its cached secrets (24-hour default TTL) until it's killed or the machine restarts. If you've already upgraded, stop it with `pkill -f 'op-cache daemon$'`. This also stops a new daemon, which restarts on the next read.
+
 ### Security
 - The socket, pid file, and log file now live in a private per-user directory (`$XDG_RUNTIME_DIR/op-cache`, falling back to `/tmp/op-cache-<uid>`) instead of `/tmp`. The directory is created 0700 and a socket directory that is a symlink, owned by another user, or writable by others is refused. The pid and log files are opened 0600 with `O_NOFOLLOW`.
 - The client and daemon verify the socket peer's UID before exchanging secrets.

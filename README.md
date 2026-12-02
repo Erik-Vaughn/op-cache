@@ -24,7 +24,7 @@ cargo build --release
 ## Usage
 
 ```bash
-# Read a secret (auto-starts daemon if needed)
+# Read a secret (auto-starts daemon if needed); the value is printed exactly, with no trailing newline
 op-cache read op://vault/item/field
 
 # Check daemon status
@@ -39,6 +39,8 @@ op-cache clear
 # Stop the daemon
 op-cache stop
 ```
+
+`read` prints the secret's exact bytes and nothing after them, like `op read --no-newline`. If you need a trailing newline, use `echo "$(op-cache read op://vault/item/field)"`.
 
 ### Running Commands with Secrets
 
