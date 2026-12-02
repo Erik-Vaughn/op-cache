@@ -17,6 +17,7 @@
 - A running daemon is detected by connecting to its socket instead of checking the pid, so a stale or recycled pid no longer blocks a restart.
 
 ### Fixed
+- Cache entries are now also partitioned by service-account token (`OP_SERVICE_ACCOUNT_TOKEN`), Connect server (`OP_CONNECT_HOST` and `OP_CONNECT_TOKEN`), and config directory (`OP_CONFIG_DIR`), so a value read under one 1Password identity is never served under another. The daemon receives only a hash of these settings. Because the cache key format changed, entries cached by an earlier version are not reused.
 - The daemon shuts down cleanly on SIGTERM, clearing the cache and removing its socket and pid file.
 - The daemon only removes a leftover socket at `socket_path`. If a regular file, directory, or symlink is there, it refuses to start instead of deleting it.
 - Two daemons can no longer be started at once; the pid file is locked, and a second daemon exits without replacing the first one's socket or clearing its log.

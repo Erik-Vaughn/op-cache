@@ -36,22 +36,43 @@ impl Client {
         Ok(response)
     }
 
-    /// Resolve the effective account: explicit flag wins, then OP_ACCOUNT env var.
-    fn effective_account(explicit: Option<&str>) -> Option<String> {
+    /// The account to use given the `--account` flag and the value of
+    /// `OP_ACCOUNT`. Taking the value as an argument lets tests check this
+    /// without changing the process environment, which all test threads share.
+    fn resolve_account(explicit: Option<&str>, env_account: Option<String>) -> Option<String> {
         if let Some(acct) = explicit {
             return Some(acct.to_string());
         }
-        std::env::var("OP_ACCOUNT").ok().filter(|v| !v.is_empty())
+        env_account.filter(|v| !v.is_empty())
     }
 
-    /// Hash the reference (and optional account) for use as cache key
-    fn cache_key(reference: &str, account: Option<&str>) -> String {
-        let input = match account {
-            Some(acct) => format!("{}\0{}", acct, reference),
-            None => reference.to_string(),
-        };
-        let hash = blake3::hash(input.as_bytes());
-        hash.to_hex().to_string()
+    /// Hash the reference and the identity for use as the cache key. Each
+    /// field is written as a presence byte followed, when set, by its length
+    /// and its bytes, so different combinations of fields never produce the
+    /// same input. The daemon receives only the hash, never the tokens.
+    fn cache_key(reference: &str, identity: &Identity) -> String {
+        let fields = [
+            Some(reference),
+            identity.account.as_deref(),
+            identity.service_account_token.as_deref(),
+            identity.connect_host.as_deref(),
+            identity.connect_token.as_deref(),
+            identity.config_dir.as_deref(),
+        ];
+        let mut hasher = blake3::Hasher::new();
+        for field in fields {
+            match field {
+                Some(value) => {
+                    hasher.update(&[1]);
+                    hasher.update(&(value.len() as u64).to_le_bytes());
+                    hasher.update(value.as_bytes());
+                }
+                None => {
+                    hasher.update(&[0]);
+                }
+            }
+        }
+        hasher.finalize().to_hex().to_string()
     }
 
     /// Read a secret, using cache if available
@@ -64,17 +85,19 @@ impl Client {
             )));
         }
 
-        let effective = Self::effective_account(account);
+        let identity = Identity::from_env(account);
 
         // One-time passwords expire in seconds, so never serve one from the cache.
         if !is_cacheable(reference) {
-            return self.execute_op_read(reference, effective.as_deref()).await;
+            return self
+                .execute_op_read(reference, identity.account.as_deref())
+                .await;
         }
 
         // Ensure daemon is running
         ensure_daemon_running(&self.config)?;
 
-        let key = Self::cache_key(reference, effective.as_deref());
+        let key = Self::cache_key(reference, &identity);
 
         // Check cache first
         let response = self.send_request(Request::Get { key: key.clone() }).await?;
@@ -83,7 +106,9 @@ impl Client {
             Response::Hit { value } => Ok(String::clone(&value)),
             Response::Miss => {
                 // Cache miss - execute op read ourselves
-                let value = self.execute_op_read(reference, effective.as_deref()).await?;
+                let value = self
+                    .execute_op_read(reference, identity.account.as_deref())
+                    .await?;
 
                 // Store in cache
                 let _ = self
@@ -179,60 +204,222 @@ fn is_cacheable(reference: &str) -> bool {
     })
 }
 
+/// The settings that decide which 1Password identity `op read` uses: the
+/// account, a service-account token, a Connect server, and the config
+/// directory, which holds the default account. Reads under different
+/// identities never share a cache entry. All of these go into the cache key
+/// even where `op` would ignore one of them, because an extra input can only
+/// cause a cache miss, never a wrong value.
+///
+/// There is deliberately no `Debug` impl, so the tokens can't end up in a log.
+#[derive(Default)]
+struct Identity {
+    account: Option<String>,
+    service_account_token: Option<String>,
+    connect_host: Option<String>,
+    connect_token: Option<String>,
+    config_dir: Option<String>,
+}
+
+impl Identity {
+    /// The identity given the `--account` flag and the process environment.
+    fn from_env(explicit_account: Option<&str>) -> Self {
+        Self::resolve(explicit_account, |name| std::env::var(name).ok())
+    }
+
+    /// The identity given the `--account` flag and a lookup for environment
+    /// variables. Empty values count as unset.
+    fn resolve(explicit_account: Option<&str>, env: impl Fn(&str) -> Option<String>) -> Self {
+        let var = |name: &str| env(name).filter(|v| !v.is_empty());
+        Self {
+            account: Client::resolve_account(explicit_account, env("OP_ACCOUNT")),
+            service_account_token: var("OP_SERVICE_ACCOUNT_TOKEN"),
+            connect_host: var("OP_CONNECT_HOST"),
+            connect_token: var("OP_CONNECT_TOKEN"),
+            config_dir: var("OP_CONFIG_DIR"),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::{HashMap, HashSet};
 
-    #[test]
-    fn cache_key_without_account() {
-        let key = Client::cache_key("op://vault/item/field", None);
-        let expected = blake3::hash(b"op://vault/item/field").to_hex().to_string();
-        assert_eq!(key, expected);
+    const REFERENCE: &str = "op://vault/item/field";
+
+    /// A lookup over a fixed set of variables, standing in for the process
+    /// environment.
+    fn lookup(vars: &[(&str, &str)]) -> impl Fn(&str) -> Option<String> {
+        let vars: HashMap<String, String> = vars
+            .iter()
+            .map(|(name, value)| (name.to_string(), value.to_string()))
+            .collect();
+        move |name| vars.get(name).cloned()
+    }
+
+    fn with_account(account: &str) -> Identity {
+        Identity {
+            account: Some(account.to_string()),
+            ..Default::default()
+        }
     }
 
     #[test]
-    fn cache_key_with_account() {
-        let key = Client::cache_key("op://vault/item/field", Some("my.1password.com"));
-        let expected = blake3::hash(b"my.1password.com\0op://vault/item/field")
-            .to_hex()
-            .to_string();
-        assert_eq!(key, expected);
+    fn cache_key_same_identity_same_key() {
+        let key_a = Client::cache_key(REFERENCE, &with_account("my.1password.com"));
+        let key_b = Client::cache_key(REFERENCE, &with_account("my.1password.com"));
+        assert_eq!(key_a, key_b);
+    }
+
+    #[test]
+    fn cache_key_different_references_differ() {
+        let key_a = Client::cache_key("op://vault/item/a", &Identity::default());
+        let key_b = Client::cache_key("op://vault/item/b", &Identity::default());
+        assert_ne!(key_a, key_b);
     }
 
     #[test]
     fn cache_key_different_accounts_differ() {
-        let key_a = Client::cache_key("op://vault/item/field", Some("a.1password.com"));
-        let key_b = Client::cache_key("op://vault/item/field", Some("b.1password.com"));
+        let key_a = Client::cache_key(REFERENCE, &with_account("a.1password.com"));
+        let key_b = Client::cache_key(REFERENCE, &with_account("b.1password.com"));
         assert_ne!(key_a, key_b);
     }
 
     #[test]
     fn cache_key_account_vs_none_differ() {
-        let with = Client::cache_key("op://vault/item/field", Some("my.1password.com"));
-        let without = Client::cache_key("op://vault/item/field", None);
+        let with = Client::cache_key(REFERENCE, &with_account("my.1password.com"));
+        let without = Client::cache_key(REFERENCE, &Identity::default());
         assert_ne!(with, without);
     }
 
     #[test]
+    fn cache_key_different_service_account_tokens_differ() {
+        let token = |value: &str| Identity {
+            service_account_token: Some(value.to_string()),
+            ..Default::default()
+        };
+        let key_a = Client::cache_key(REFERENCE, &token("token-a"));
+        let key_b = Client::cache_key(REFERENCE, &token("token-b"));
+        assert_ne!(key_a, key_b);
+    }
+
+    #[test]
+    fn cache_key_each_identity_field_changes_key() {
+        let set = || Some("x".to_string());
+        let identities = [
+            Identity::default(),
+            Identity {
+                account: set(),
+                ..Default::default()
+            },
+            Identity {
+                service_account_token: set(),
+                ..Default::default()
+            },
+            Identity {
+                connect_host: set(),
+                ..Default::default()
+            },
+            Identity {
+                connect_token: set(),
+                ..Default::default()
+            },
+            Identity {
+                config_dir: set(),
+                ..Default::default()
+            },
+        ];
+        let keys: HashSet<String> = identities
+            .iter()
+            .map(|identity| Client::cache_key(REFERENCE, identity))
+            .collect();
+        assert_eq!(keys.len(), identities.len());
+    }
+
+    #[test]
+    fn cache_key_field_boundaries_matter() {
+        let connect = |host: &str, token: &str| Identity {
+            connect_host: Some(host.to_string()),
+            connect_token: Some(token.to_string()),
+            ..Default::default()
+        };
+        let key_a = Client::cache_key(REFERENCE, &connect("ab", "c"));
+        let key_b = Client::cache_key(REFERENCE, &connect("a", "bc"));
+        assert_ne!(key_a, key_b);
+    }
+
+    #[test]
+    fn identity_reads_each_variable() {
+        let identity = Identity::resolve(
+            None,
+            lookup(&[
+                ("OP_ACCOUNT", "my.1password.com"),
+                ("OP_SERVICE_ACCOUNT_TOKEN", "token"),
+                ("OP_CONNECT_HOST", "https://connect.example.com"),
+                ("OP_CONNECT_TOKEN", "connect-token"),
+                ("OP_CONFIG_DIR", "/home/user/.config/op"),
+            ]),
+        );
+        assert_eq!(identity.account.as_deref(), Some("my.1password.com"));
+        assert_eq!(identity.service_account_token.as_deref(), Some("token"));
+        assert_eq!(
+            identity.connect_host.as_deref(),
+            Some("https://connect.example.com")
+        );
+        assert_eq!(identity.connect_token.as_deref(), Some("connect-token"));
+        assert_eq!(
+            identity.config_dir.as_deref(),
+            Some("/home/user/.config/op")
+        );
+    }
+
+    #[test]
+    fn identity_explicit_account_wins() {
+        let identity = Identity::resolve(
+            Some("explicit.1password.com"),
+            lookup(&[("OP_ACCOUNT", "env.1password.com")]),
+        );
+        assert_eq!(identity.account.as_deref(), Some("explicit.1password.com"));
+    }
+
+    #[test]
+    fn identity_treats_empty_as_unset() {
+        let identity = Identity::resolve(
+            None,
+            lookup(&[
+                ("OP_ACCOUNT", ""),
+                ("OP_SERVICE_ACCOUNT_TOKEN", ""),
+                ("OP_CONNECT_HOST", ""),
+                ("OP_CONNECT_TOKEN", ""),
+                ("OP_CONFIG_DIR", ""),
+            ]),
+        );
+        assert_eq!(identity.account, None);
+        assert_eq!(identity.service_account_token, None);
+        assert_eq!(identity.connect_host, None);
+        assert_eq!(identity.connect_token, None);
+        assert_eq!(identity.config_dir, None);
+    }
+
+    #[test]
     fn effective_account_explicit_wins() {
-        std::env::set_var("OP_ACCOUNT", "env.1password.com");
-        let result = Client::effective_account(Some("explicit.1password.com"));
-        std::env::remove_var("OP_ACCOUNT");
+        let result = Client::resolve_account(
+            Some("explicit.1password.com"),
+            Some("env.1password.com".to_string()),
+        );
         assert_eq!(result.as_deref(), Some("explicit.1password.com"));
     }
 
     #[test]
     fn effective_account_falls_back_to_env() {
-        std::env::set_var("OP_ACCOUNT", "env.1password.com");
-        let result = Client::effective_account(None);
-        std::env::remove_var("OP_ACCOUNT");
+        let result = Client::resolve_account(None, Some("env.1password.com".to_string()));
         assert_eq!(result.as_deref(), Some("env.1password.com"));
     }
 
     #[test]
     fn effective_account_none_when_unset() {
-        std::env::remove_var("OP_ACCOUNT");
-        let result = Client::effective_account(None);
+        let result = Client::resolve_account(None, None);
         assert_eq!(result, None);
     }
 
@@ -265,9 +452,7 @@ mod tests {
 
     #[test]
     fn effective_account_ignores_empty_env() {
-        std::env::set_var("OP_ACCOUNT", "");
-        let result = Client::effective_account(None);
-        std::env::remove_var("OP_ACCOUNT");
+        let result = Client::resolve_account(None, Some(String::new()));
         assert_eq!(result, None);
     }
 }

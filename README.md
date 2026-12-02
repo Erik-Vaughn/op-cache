@@ -134,6 +134,8 @@ The socket, pid file, and log file live in the same directory. It must be owned 
 - Secrets are cached in memory only (never written to disk)
 - The socket, pid file, and log file are created 0600 inside a 0700 directory that only you can write to; the client refuses a directory that is a symlink, owned by someone else, or writable by others
 - Both sides check the socket peer's UID (`SO_PEERCRED`) before exchanging any secret, so a client never sends a secret to another user's process
+- Cached values are kept separate for each 1Password identity: the account (`--account` or `OP_ACCOUNT`), service-account token (`OP_SERVICE_ACCOUNT_TOKEN`), Connect server (`OP_CONNECT_HOST` and `OP_CONNECT_TOKEN`), and config directory (`OP_CONFIG_DIR`). These settings are hashed into the cache key; the daemon never receives the tokens.
+- Without any of those settings, `op` uses the account you most recently signed in to, which op-cache can't see. If you use more than one account, set `OP_ACCOUNT` or pass `--account`, or run `op-cache clear` after switching accounts.
 - Cached values are wiped from memory when they expire, are cleared, or are evicted; the daemon disables core dumps, marks itself non-dumpable, and (with `lock_memory`) locks its pages
 - TTL ensures secrets expire (default 15 minutes); expired entries are dropped every 30 seconds
 - References with `?attribute=otp` or `?attr=otp` are never cached
