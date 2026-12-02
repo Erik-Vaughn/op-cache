@@ -21,6 +21,8 @@ cargo build --release
 # Binary at target/release/op-cache
 ```
 
+op-cache is built and tested on Linux. The code has branches for macOS and the BSDs, but they haven't been tested.
+
 ## Usage
 
 ```bash
@@ -40,11 +42,11 @@ op-cache clear
 op-cache stop
 ```
 
-`read` prints the secret's exact bytes and nothing after them, like `op read --no-newline`. If you need a trailing newline, use `echo "$(op-cache read op://vault/item/field)"`.
+`read` prints the secret's exact bytes and nothing after them, like `op read --no-newline`. If you need a trailing newline, use `op-cache read op://vault/item/field && echo`.
 
 ### Running Commands with Secrets
 
-`op-cache run` scans your environment for variables with `op://` values, resolves them all concurrently through the cache, then replaces the current process with your command (via `exec`). If any resolution fails, the command is aborted. Variables whose names or values aren't valid UTF-8 are passed through unchanged.
+`op-cache run` scans your environment for variables whose values start with `op://`, resolves them through the cache (up to 8 at a time), then replaces the current process with your command (via `exec`). Other variables, including ones whose names or values aren't valid UTF-8, are passed through unchanged. The command isn't run if a reference fails to resolve, an `op://` value isn't valid UTF-8, or a secret contains a NUL byte, which an environment variable can't hold. The error names the reference or variable.
 
 ```bash
 # Run a command with secrets in env vars
@@ -60,7 +62,7 @@ op-cache run -- docker compose up
 ### Example
 
 ```bash
-$ op-cache read op://Private/API/token; echo
+$ op-cache read op://Private/API/token && echo
 sk-abc123...
 
 $ op-cache stats
@@ -70,7 +72,7 @@ Cache Statistics:
   Misses:  1
   Hit Rate: 0.0%
 
-$ op-cache read op://Private/API/token; echo  # Cache hit - fast!
+$ op-cache read op://Private/API/token && echo  # Cache hit - fast!
 sk-abc123...
 
 $ op-cache stats
@@ -85,7 +87,7 @@ Cache Statistics:
 
 ```
 ┌─────────────┐                      ┌─────────────┐
-│  op-cache   │◄── Unix Socket ────►│   Daemon    │
+│  op-cache   │◄─── Unix Socket ────►│   Daemon    │
 │  (client)   │  (private directory) │  (cache)    │
 └──────┬──────┘                      └─────────────┘
        │
@@ -99,7 +101,7 @@ Cache Statistics:
 1. Client checks daemon cache for the secret
 2. On cache hit: return immediately (~1-2ms)
 3. On cache miss: client runs `op read`, stores result in cache, returns value
-4. Daemon is auto-started on first use
+4. The first `read` or `run` that needs the daemon starts it
 5. If the daemon can't be started, doesn't answer within 2 seconds, or its socket directory isn't safe to use, the client prints a warning and runs `op read` directly, so a broken cache never breaks a read. A socket served by another user's process is reported as an error instead
 
 The client (not the daemon) executes `op read`. This ensures proper access to your desktop session and 1Password app integration.
@@ -120,7 +122,7 @@ lock_memory: false      # mlockall the daemon so secrets never reach swap
 
 All settings are optional - sensible defaults are used. A key not listed above is an error, so a misspelled setting isn't silently ignored.
 
-`socket_path` must be an absolute path; `~` is not expanded. The socket, pid file, and log file live in the same directory. It must be owned by you and not writable by anyone else (a `/tmp/op-cache.sock` path from an older config is refused for that reason). `op-cache` creates the default directory with mode 0700.
+`socket_path` must be an absolute path; `~` is not expanded. The socket, pid file, and log file live in the same directory. It must be owned by you and not writable by anyone else (a `/tmp/op-cache.sock` path from an older config is refused for that reason). If the directory doesn't exist, `op-cache` creates it, and any missing parent directories, with mode 0700.
 
 `lock_memory: true` only takes effect when the `RLIMIT_MEMLOCK` hard limit is unlimited, because every secret the daemon later receives must be locked too. With a finite limit (8 MiB on many systems) the daemon writes a warning to its log file and runs unlocked. To use it, make the limit unlimited, for example with `LimitMEMLOCK=infinity` in a systemd unit or a `memlock unlimited` line in `/etc/security/limits.conf`.
 
