@@ -2,6 +2,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::net::{UnixListener, UnixStream};
+use tokio::signal::unix::{signal, SignalKind};
 use tokio::sync::watch;
 use tracing::{debug, error, info, warn};
 
@@ -29,6 +30,11 @@ impl Server {
     pub async fn run(&self) -> Result<(), Error> {
         // Remove a leftover socket, but never anything that is not a socket.
         fsutil::remove_stale_socket(&self.config.socket_path)?;
+
+        // Register before binding, so the handler is in place by the time any
+        // client can see the daemon.
+        let mut sigterm = signal(SignalKind::terminate())
+            .map_err(|e| Error::Internal(format!("failed to register SIGTERM handler: {}", e)))?;
 
         // Set restrictive umask before binding to avoid permission race window
         let old_umask = unsafe { libc::umask(0o177) };
@@ -107,8 +113,16 @@ impl Server {
                     let _ = shutdown_tx.send(true);
                     break;
                 }
+                _ = sigterm.recv() => {
+                    info!("SIGTERM received, shutting down");
+                    let _ = shutdown_tx.send(true);
+                    break;
+                }
             }
         }
+
+        // Drop cached secrets explicitly rather than relying on teardown order.
+        self.cache.clear().await;
 
         // Cleanup socket
         let _ = std::fs::remove_file(&self.config.socket_path);
