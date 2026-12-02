@@ -118,7 +118,7 @@ op_timeout_seconds: 30  # Timeout for op commands
 lock_memory: false      # mlockall the daemon so secrets never reach swap
 ```
 
-All settings are optional - sensible defaults are used.
+All settings are optional - sensible defaults are used. A key not listed above is an error, so a misspelled setting isn't silently ignored.
 
 `socket_path` must be an absolute path; `~` is not expanded. The socket, pid file, and log file live in the same directory. It must be owned by you and not writable by anyone else (a `/tmp/op-cache.sock` path from an older config is refused for that reason). `op-cache` creates the default directory with mode 0700.
 

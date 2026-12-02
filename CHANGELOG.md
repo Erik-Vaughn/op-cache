@@ -27,6 +27,7 @@ Run `op-cache stop` before upgrading. The default socket has moved from `/tmp/op
 - Errors reading or parsing the config file name the file.
 - The config file is parsed with `serde-saphyr` instead of the deprecated `serde_yaml`.
 - Requires Rust 1.89 or later.
+- An unknown key in the config file is an error instead of being ignored, so a misspelled setting is reported instead of silently left at its default.
 - `stats` and `clear` no longer start the daemon; if it isn't running they print `daemon not running`.
 
 ### Fixed

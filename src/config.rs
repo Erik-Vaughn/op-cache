@@ -3,7 +3,10 @@ use serde::{Deserialize, Serialize};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
+/// An unknown key is an error, so a misspelled setting is reported instead
+/// of silently left at its default.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Config {
     #[serde(default = "default_socket_path")]
     pub socket_path: PathBuf,
@@ -197,6 +200,12 @@ mod tests {
     #[test]
     fn value_of_the_wrong_type_is_an_error() {
         assert!(Config::parse("ttl_seconds: abc\n").is_err());
+    }
+
+    #[test]
+    fn unknown_key_is_an_error() {
+        let err = Config::parse("ttl_second: 60\n").unwrap_err();
+        assert!(err.to_string().contains("ttl_second"), "{err}");
     }
 
     #[test]
