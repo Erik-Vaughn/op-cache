@@ -16,7 +16,6 @@ rmp-serde = "1"
 serde-saphyr = "2"
 thiserror = "2"
 anyhow = "1"
-fork = "0.2"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 directories = "5"

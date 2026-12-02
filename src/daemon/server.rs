@@ -36,15 +36,20 @@ impl Server {
         let mut sigterm = signal(SignalKind::terminate())
             .map_err(|e| Error::Internal(format!("failed to register SIGTERM handler: {}", e)))?;
 
-        // Set restrictive umask before binding to avoid permission race window
+        // Bind under a umask that creates the socket 0600, so it never has
+        // looser permissions, even briefly. umask is process-wide, but the
+        // runtime is single-threaded and nothing is awaited between the two
+        // calls, so no other file is created under it.
+        // SAFETY: umask takes only a mode and can't fail.
         let old_umask = unsafe { libc::umask(0o177) };
         let bind_result = UnixListener::bind(&self.config.socket_path);
-        unsafe { libc::umask(old_umask) }; // Restore umask
+        // SAFETY: as above.
+        unsafe { libc::umask(old_umask) };
 
         let listener =
             bind_result.map_err(|e| Error::Internal(format!("failed to bind socket: {}", e)))?;
 
-        // Verify permissions (belt and suspenders)
+        // Set 0600 explicitly as well (belt and suspenders)
         if let Err(e) = std::fs::set_permissions(
             &self.config.socket_path,
             std::fs::Permissions::from_mode(0o600),

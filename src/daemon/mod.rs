@@ -4,8 +4,9 @@ pub mod server;
 use std::fs::File;
 use std::io::Write;
 use std::os::fd::AsRawFd;
+use std::os::unix::process::ExitStatusExt;
+use std::process::ExitStatus;
 
-use fork::{daemon, Fork};
 use tracing::{info, warn};
 use tracing_subscriber::EnvFilter;
 
@@ -15,34 +16,82 @@ use crate::fsutil;
 
 use self::server::Server;
 
-/// Daemonize and run the server.
-/// Uses traditional double-fork daemonization which is safe because
-/// the daemon is just a cache server - it doesn't need D-Bus or any
-/// session resources.
+/// Start the daemon in the background with the traditional double fork: the
+/// first child starts a new session, and its own child, which isn't a session
+/// leader and so can never gain a controlling terminal, becomes the daemon.
+/// That is safe because the daemon is just a cache server - it doesn't need
+/// D-Bus or any session resources. This process waits for the first child,
+/// so it exits with an error if any step before the daemon exists fails.
 pub fn daemonize(config: Config) -> Result<(), Error> {
     // Validate before forking so a failure reaches the terminal.
     fsutil::ensure_private_dir(config.socket_dir())?;
 
-    // Keep stdin, stdout, and stderr open across the fork; `run_daemon`
-    // redirects them once the log file is open.
-    match daemon(false, true) {
-        Ok(Fork::Parent(_)) => {
-            // Parent exits immediately
-            Ok(())
+    // stdin, stdout, and stderr stay open across both forks, so an error
+    // still reaches the terminal; `run_daemon` redirects them once the log
+    // file is open.
+    if let Some(child) = fork_process()? {
+        let status = wait_for(child)?;
+        if !status.success() {
+            // The child has already printed its error.
+            std::process::exit(status.code().unwrap_or(1));
         }
-        Ok(Fork::Child) => {
-            // Child continues as daemon
-            run_daemon(config)
-        }
-        Err(e) => Err(Error::SpawnFailed(format!("fork failed: {}", e))),
+        return Ok(());
     }
+
+    // SAFETY: setsid takes no arguments.
+    if unsafe { libc::setsid() } == -1 {
+        return Err(Error::SpawnFailed(format!(
+            "setsid failed: {}",
+            std::io::Error::last_os_error()
+        )));
+    }
+    // Run from / so the daemon doesn't keep the client's working directory in
+    // use.
+    std::env::set_current_dir("/")
+        .map_err(|e| Error::SpawnFailed(format!("failed to change to /: {}", e)))?;
+
+    match fork_process()? {
+        // The first child's work is done.
+        Some(_) => Ok(()),
+        None => run_daemon(config),
+    }
+}
+
+/// fork(2): the child's pid in the parent, and `None` in the child.
+fn fork_process() -> Result<Option<libc::pid_t>, Error> {
+    // SAFETY: `main` calls `daemonize` before it starts a runtime or any other
+    // thread, so the process is single-threaded and the child can keep
+    // running Rust code.
+    match unsafe { libc::fork() } {
+        -1 => Err(Error::SpawnFailed(format!(
+            "fork failed: {}",
+            std::io::Error::last_os_error()
+        ))),
+        0 => Ok(None),
+        pid => Ok(Some(pid)),
+    }
+}
+
+/// Wait for the child `pid` to exit.
+fn wait_for(pid: libc::pid_t) -> Result<ExitStatus, Error> {
+    let mut status = 0;
+    // SAFETY: `status` is a valid, writable int for the call.
+    if unsafe { libc::waitpid(pid, &mut status, 0) } == -1 {
+        return Err(Error::SpawnFailed(format!(
+            "waitpid failed: {}",
+            std::io::Error::last_os_error()
+        )));
+    }
+    Ok(ExitStatus::from_raw(status))
 }
 
 /// Run the daemon in the foreground (for testing/debugging)
 pub fn run_foreground(config: Config) -> Result<(), Error> {
     fsutil::ensure_private_dir(config.socket_dir())?;
 
+    // Log to stderr, like the background daemon.
     tracing_subscriber::fmt()
+        .with_writer(std::io::stderr)
         .with_env_filter(
             EnvFilter::from_default_env().add_directive("op_cache=debug".parse().unwrap()),
         )

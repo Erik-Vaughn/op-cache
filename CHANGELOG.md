@@ -41,7 +41,7 @@ Run `op-cache stop` before upgrading. The default socket has moved from `/tmp/op
 - `read` and `run` no longer alter secret values that aren't valid UTF-8, such as binary file attachments. Invalid bytes were replaced with U+FFFD before the value was returned and cached.
 - `run` passes command arguments, and environment variable names and values, that aren't valid UTF-8 to the command unchanged. Such arguments were refused and such variables were dropped. It stops with an error naming the variable if an `op://` reference isn't valid UTF-8 or a secret contains a NUL byte.
 - When `op read` times out, the `op` process is killed instead of being left running.
-- Starting the daemon no longer leaves a defunct `op-cache` process under the command `run` executes, and a daemon launcher that fails is reported at once instead of after 5 seconds.
+- Starting the daemon no longer leaves a defunct `op-cache` process under the command `run` executes. A daemon launcher that fails at any step before the daemon process exists is reported at once instead of after 5 seconds, and a failed fork says why.
 - If no home directory can be found, no config file is read; previously `./~/.config/op-cache/config.yaml` in the current directory was used.
 - The daemon's log file no longer contains terminal color codes.
 
