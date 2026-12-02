@@ -1,3 +1,5 @@
+use std::ffi::OsString;
+
 use clap::{Parser, Subcommand};
 
 #[derive(Parser)]
@@ -42,7 +44,7 @@ pub enum Command {
 
         /// Command and arguments to execute
         #[arg(required = true, num_args = 1..)]
-        command: Vec<String>,
+        command: Vec<OsString>,
     },
 
     /// Run the daemon in background
@@ -52,4 +54,31 @@ pub enum Command {
     /// Run the daemon in foreground (for debugging)
     #[command(hide = true)]
     DaemonForeground,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::ffi::OsStringExt;
+
+    #[test]
+    fn run_keeps_arguments_that_are_not_utf8() {
+        let arg = OsString::from_vec(b"a\xffb".to_vec());
+        let cli = Cli::try_parse_from([
+            OsString::from("op-cache"),
+            "run".into(),
+            "--".into(),
+            "printf".into(),
+            arg.clone(),
+        ])
+        .unwrap();
+
+        match cli.command {
+            Command::Run { account, command } => {
+                assert_eq!(account, None);
+                assert_eq!(command, [OsString::from("printf"), arg]);
+            }
+            _ => panic!("parsed as a different subcommand"),
+        }
+    }
 }

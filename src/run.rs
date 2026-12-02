@@ -1,5 +1,5 @@
 use std::collections::{HashMap, HashSet};
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::process::CommandExt;
 use std::process::Command;
@@ -99,7 +99,11 @@ pub fn build_env(
 
 /// Replace the current process with the given command and environment.
 /// This function does not return on success.
-pub fn exec_command(program: &str, args: &[String], env: &[(OsString, OsString)]) -> Result<()> {
+pub fn exec_command(
+    program: &OsStr,
+    args: &[OsString],
+    env: &[(OsString, OsString)],
+) -> Result<()> {
     let mut cmd = Command::new(program);
     cmd.args(args);
     cmd.env_clear();

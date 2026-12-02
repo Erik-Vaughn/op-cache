@@ -24,6 +24,7 @@
 - Errors reading or parsing the config file name the file.
 - The config file is parsed with `serde-saphyr` instead of the deprecated `serde_yaml`.
 - Requires Rust 1.89 or later.
+- `stats` and `clear` no longer start the daemon; if it isn't running they print `daemon not running`.
 
 ### Fixed
 - Cache entries are now also partitioned by service-account token (`OP_SERVICE_ACCOUNT_TOKEN`), Connect server (`OP_CONNECT_HOST` and `OP_CONNECT_TOKEN`), and config directory (`OP_CONFIG_DIR`), so a value read under one 1Password identity is never served under another. The daemon receives only a hash of these settings. Because the cache key format changed, entries cached by an earlier version are not reused.
@@ -33,7 +34,7 @@
 - Two daemons can no longer be started at once; the pid file is locked, and a second daemon exits without replacing the first one's socket or clearing its log.
 - Errors that stop the background daemon from starting are written to its log file, and the client's timeout error names that file.
 - `read` and `run` no longer alter secret values that aren't valid UTF-8, such as binary file attachments. Invalid bytes were replaced with U+FFFD before the value was returned and cached.
-- `run` passes environment variables whose names or values aren't valid UTF-8 to the command unchanged instead of dropping them. It stops with an error naming the variable if an `op://` reference isn't valid UTF-8 or a secret contains a NUL byte.
+- `run` passes command arguments, and environment variable names and values, that aren't valid UTF-8 to the command unchanged. Such arguments were refused and such variables were dropped. It stops with an error naming the variable if an `op://` reference isn't valid UTF-8 or a secret contains a NUL byte.
 - When `op read` times out, the `op` process is killed instead of being left running.
 - Starting the daemon no longer leaves a defunct `op-cache` process under the command `run` executes, and a daemon launcher that fails is reported at once instead of after 5 seconds.
 - If no home directory can be found, no config file is read; previously `./~/.config/op-cache/config.yaml` in the current directory was used.

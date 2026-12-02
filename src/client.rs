@@ -242,8 +242,6 @@ impl Client {
 
     /// Get cache statistics
     pub async fn stats(&self) -> Result<CacheStats, Error> {
-        ensure_daemon_running(&self.config)?;
-
         let response = self.send_request(Request::GetStats).await?;
         match response {
             Response::Stats(stats) => Ok(stats),
@@ -253,8 +251,6 @@ impl Client {
 
     /// Clear the cache
     pub async fn clear(&self) -> Result<(), Error> {
-        ensure_daemon_running(&self.config)?;
-
         let response = self.send_request(Request::ClearCache).await?;
         match response {
             Response::CacheCleared => Ok(()),

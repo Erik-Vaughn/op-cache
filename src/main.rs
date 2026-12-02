@@ -50,7 +50,7 @@ fn cmd_read(config: Config, reference: &str, account: Option<&str>) -> Result<()
     })
 }
 
-fn cmd_run(config: Config, command: Vec<String>, account: Option<&str>) -> Result<()> {
+fn cmd_run(config: Config, command: Vec<OsString>, account: Option<&str>) -> Result<()> {
     let mut env: Vec<(OsString, OsString)> = std::env::vars_os().collect();
     let refs = run::collect_op_refs(&env)?;
 
@@ -86,6 +86,11 @@ fn cmd_status(config: &Config) -> Result<()> {
 }
 
 fn cmd_stats(config: Config) -> Result<()> {
+    if !daemon::is_running(&config) {
+        println!("daemon not running");
+        return Ok(());
+    }
+
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
@@ -105,6 +110,11 @@ fn cmd_stats(config: Config) -> Result<()> {
 }
 
 fn cmd_clear(config: Config) -> Result<()> {
+    if !daemon::is_running(&config) {
+        println!("daemon not running");
+        return Ok(());
+    }
+
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
