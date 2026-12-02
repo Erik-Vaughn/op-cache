@@ -8,6 +8,7 @@
 - Cached values and wire buffers are zeroized. The daemon disables core dumps, marks itself non-dumpable, and can `mlockall` with `lock_memory: true` when `RLIMIT_MEMLOCK` is unlimited (otherwise it logs a warning and runs unlocked).
 - Secret values are redacted from `Debug` output (the foreground daemon logged them at debug level).
 - Expired and cleared entries are dropped by a 30-second maintenance task and by `clear`/`stats`.
+- Update `bytes` to 1.11.1 (GHSA-434x-w66g-qw3r).
 
 ### Changed
 - Default `ttl_seconds` is now 900 (was 86400).
