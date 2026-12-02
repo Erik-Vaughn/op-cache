@@ -60,7 +60,7 @@ op-cache run -- docker compose up
 ### Example
 
 ```bash
-$ op-cache read op://Private/API/token
+$ op-cache read op://Private/API/token; echo
 sk-abc123...
 
 $ op-cache stats
@@ -70,7 +70,7 @@ Cache Statistics:
   Misses:  1
   Hit Rate: 0.0%
 
-$ op-cache read op://Private/API/token  # Cache hit - fast!
+$ op-cache read op://Private/API/token; echo  # Cache hit - fast!
 sk-abc123...
 
 $ op-cache stats

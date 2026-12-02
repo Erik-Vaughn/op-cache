@@ -43,7 +43,7 @@ fn spawn_daemon() -> Result<(), Error> {
     // a launcher that fails is reported now instead of after SPAWN_TIMEOUT.
     let status = cmd
         .status()
-        .map_err(|e| Error::SpawnFailed(format!("failed to spawn daemon: {}", e)))?;
+        .map_err(|e| Error::SpawnFailed(e.to_string()))?;
     if !status.success() {
         return Err(Error::SpawnFailed(format!(
             "the launcher failed ({})",
