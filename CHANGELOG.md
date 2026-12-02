@@ -20,6 +20,10 @@
 - Requests to the daemon time out after 2 seconds instead of waiting indefinitely.
 - Errors after the client has connected to the daemon are reported as `daemon request failed` instead of `failed to connect to daemon`.
 - When the cache reaches `max_entries`, the entry closest to expiring is evicted, so a new secret is always cached. Before, a new secret could be turned away while older ones were kept.
+- A relative `socket_path` is rejected when the config is loaded. The background daemon runs from `/`, so it couldn't use one.
+- Errors reading or parsing the config file name the file.
+- The config file is parsed with `serde-saphyr` instead of the deprecated `serde_yaml`.
+- Requires Rust 1.89 or later.
 
 ### Fixed
 - Cache entries are now also partitioned by service-account token (`OP_SERVICE_ACCOUNT_TOKEN`), Connect server (`OP_CONNECT_HOST` and `OP_CONNECT_TOKEN`), and config directory (`OP_CONFIG_DIR`), so a value read under one 1Password identity is never served under another. The daemon receives only a hash of these settings. Because the cache key format changed, entries cached by an earlier version are not reused.
@@ -32,6 +36,8 @@
 - `run` passes environment variables whose names or values aren't valid UTF-8 to the command unchanged instead of dropping them. It stops with an error naming the variable if an `op://` reference isn't valid UTF-8 or a secret contains a NUL byte.
 - When `op read` times out, the `op` process is killed instead of being left running.
 - Starting the daemon no longer leaves a defunct `op-cache` process under the command `run` executes, and a daemon launcher that fails is reported at once instead of after 5 seconds.
+- If no home directory can be found, no config file is read; previously `./~/.config/op-cache/config.yaml` in the current directory was used.
+- The daemon's log file no longer contains terminal color codes.
 
 ## 0.2.0
 

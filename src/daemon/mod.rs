@@ -60,8 +60,10 @@ fn run_daemon(config: Config) -> Result<(), Error> {
     redirect_stdio(&log)
         .map_err(|e| Error::Internal(format!("failed to redirect output to the log: {}", e)))?;
 
+    // The log is a file, so it gets no terminal color codes.
     tracing_subscriber::fmt()
         .with_writer(std::io::stderr)
+        .with_ansi(false)
         .with_env_filter(
             EnvFilter::from_default_env().add_directive("op_cache=info".parse().unwrap()),
         )

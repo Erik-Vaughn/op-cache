@@ -61,6 +61,14 @@ fn default_op_timeout_seconds() -> u64 {
     30
 }
 
+/// The config file inside the user's config directory, or `None` if no home
+/// directory could be found. There's then no place of the user's own to read
+/// a config from, and a relative path would read one from whatever directory
+/// op-cache runs in, so the defaults are used instead.
+fn config_file_in(dirs: Option<directories::ProjectDirs>) -> Option<PathBuf> {
+    dirs.map(|dirs| dirs.config_dir().join("config.yaml"))
+}
+
 impl Default for Config {
     fn default() -> Self {
         Self {
@@ -75,24 +83,34 @@ impl Default for Config {
 }
 
 impl Config {
+    /// Load the config file, or use the defaults if there is none.
     pub fn load() -> Result<Self> {
-        let config_path = Self::config_path()?;
-
-        if config_path.exists() {
-            let contents = std::fs::read_to_string(&config_path)?;
-            let config: Config = serde_yaml::from_str(&contents)?;
-            Ok(config)
-        } else {
-            Ok(Config::default())
+        match config_file_in(directories::ProjectDirs::from("", "", "op-cache")) {
+            Some(path) if path.exists() => {
+                let fail = |e: &dyn std::fmt::Display| {
+                    anyhow::anyhow!("failed to load {}: {}", path.display(), e)
+                };
+                let contents = std::fs::read_to_string(&path).map_err(|e| fail(&e))?;
+                Self::parse(&contents).map_err(|e| fail(&e))
+            }
+            _ => Ok(Config::default()),
         }
     }
 
-    pub fn config_path() -> Result<PathBuf> {
-        if let Some(proj_dirs) = directories::ProjectDirs::from("", "", "op-cache") {
-            Ok(proj_dirs.config_dir().join("config.yaml"))
-        } else {
-            Ok(PathBuf::from("~/.config/op-cache/config.yaml"))
+    /// Parse and check the contents of a config file.
+    fn parse(contents: &str) -> Result<Self> {
+        let config: Config = serde_saphyr::from_str(contents)?;
+
+        // The background daemon runs from `/`, so a relative path would name
+        // a different file there than in the client.
+        if !config.socket_path.is_absolute() {
+            anyhow::bail!(
+                "socket_path must be an absolute path, not {:?}",
+                config.socket_path
+            );
         }
+
+        Ok(config)
     }
 
     /// Directory that holds the socket, pid file, and log file.
@@ -138,6 +156,66 @@ mod tests {
     fn socket_path_ignores_empty_xdg_runtime_dir() {
         let path = socket_path_for(Some("".into()), 1234);
         assert_eq!(path, PathBuf::from("/tmp/op-cache-1234/op-cache.sock"));
+    }
+
+    #[test]
+    fn file_with_every_key_is_parsed() {
+        let config = Config::parse(
+            "socket_path: /run/user/1000/op-cache/op-cache.sock\n\
+             ttl_seconds: 60\n\
+             max_entries: 5\n\
+             op_path: /usr/local/bin/op\n\
+             op_timeout_seconds: 3\n\
+             lock_memory: true\n",
+        )
+        .unwrap();
+
+        assert_eq!(
+            config.socket_path,
+            PathBuf::from("/run/user/1000/op-cache/op-cache.sock")
+        );
+        assert_eq!(config.ttl_seconds, 60);
+        assert_eq!(config.max_entries, 5);
+        assert_eq!(config.op_path, "/usr/local/bin/op");
+        assert_eq!(config.op_timeout_seconds, 3);
+        assert!(config.lock_memory);
+    }
+
+    #[test]
+    fn missing_keys_take_their_defaults() {
+        let config = Config::parse("ttl_seconds: 60\n").unwrap();
+        let defaults = Config::default();
+
+        assert_eq!(config.ttl_seconds, 60);
+        assert_eq!(config.socket_path, defaults.socket_path);
+        assert_eq!(config.max_entries, defaults.max_entries);
+        assert_eq!(config.op_path, defaults.op_path);
+        assert_eq!(config.op_timeout_seconds, defaults.op_timeout_seconds);
+        assert_eq!(config.lock_memory, defaults.lock_memory);
+    }
+
+    #[test]
+    fn value_of_the_wrong_type_is_an_error() {
+        assert!(Config::parse("ttl_seconds: abc\n").is_err());
+    }
+
+    #[test]
+    fn no_home_directory_means_no_config_file() {
+        assert_eq!(config_file_in(None), None);
+    }
+
+    #[test]
+    fn relative_socket_path_is_rejected() {
+        for path in ["a/s", "op-cache.sock", "~/op-cache.sock"] {
+            let err = Config::parse(&format!("socket_path: {}\n", path)).unwrap_err();
+            assert!(
+                err.to_string().contains("must be an absolute path"),
+                "{}: {}",
+                path,
+                err
+            );
+        }
+        assert!(Config::parse("socket_path: /run/user/1000/op-cache.sock\n").is_ok());
     }
 
     #[test]

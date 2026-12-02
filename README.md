@@ -104,7 +104,7 @@ The client (not the daemon) executes `op read`. This ensures proper access to yo
 
 ## Configuration
 
-Config file: `~/.config/op-cache/config.yaml`
+Config file: `$XDG_CONFIG_HOME/op-cache/config.yaml` (usually `~/.config/op-cache/config.yaml`). If no home directory can be found, no config file is read and the defaults are used.
 
 ```yaml
 socket_path: /run/user/1000/op-cache/op-cache.sock  # Default: $XDG_RUNTIME_DIR/op-cache/op-cache.sock,
@@ -118,7 +118,7 @@ lock_memory: false      # mlockall the daemon so secrets never reach swap
 
 All settings are optional - sensible defaults are used.
 
-The socket, pid file, and log file live in the same directory. It must be owned by you and not writable by anyone else (a `/tmp/op-cache.sock` path from an older config is refused for that reason). `op-cache` creates the default directory with mode 0700.
+`socket_path` must be an absolute path; `~` is not expanded. The socket, pid file, and log file live in the same directory. It must be owned by you and not writable by anyone else (a `/tmp/op-cache.sock` path from an older config is refused for that reason). `op-cache` creates the default directory with mode 0700.
 
 `lock_memory: true` only takes effect when the `RLIMIT_MEMLOCK` hard limit is unlimited, because every secret the daemon later receives must be locked too. With a finite limit (8 MiB on many systems) the daemon writes a warning to its log file and runs unlocked. To use it, make the limit unlimited, for example with `LimitMEMLOCK=infinity` in a systemd unit or a `memlock unlimited` line in `/etc/security/limits.conf`.
 
