@@ -1,3 +1,5 @@
+use std::ffi::OsStr;
+use std::os::unix::ffi::OsStrExt;
 use std::time::{Duration, Instant};
 
 use crate::config::Config;
@@ -26,13 +28,35 @@ fn spawn_daemon() -> Result<(), Error> {
     let exe_path = std::env::current_exe()
         .map_err(|e| Error::SpawnFailed(format!("failed to get executable path: {}", e)))?;
 
-    // Spawn the daemon process - it will fork and daemonize itself
-    std::process::Command::new(exe_path)
-        .arg("daemon")
-        .spawn()
-        .map_err(|e| Error::SpawnFailed(format!("failed to spawn daemon: {}", e)))?;
+    let mut cmd = std::process::Command::new(exe_path);
+    cmd.arg("daemon");
+    // The daemon never runs `op`, so it gets none of `op`'s variables. They
+    // can hold tokens, which it would otherwise keep until it stops.
+    for (name, _) in std::env::vars_os() {
+        if is_op_var(&name) {
+            cmd.env_remove(name);
+        }
+    }
 
+    // The launcher forks the daemon and exits at once. Waiting for it means
+    // it never lingers as a defunct child of the command `run` executes, and
+    // a launcher that fails is reported now instead of after SPAWN_TIMEOUT.
+    let status = cmd
+        .status()
+        .map_err(|e| Error::SpawnFailed(format!("failed to spawn daemon: {}", e)))?;
+    if !status.success() {
+        return Err(Error::SpawnFailed(format!(
+            "the launcher failed ({})",
+            status
+        )));
+    }
     Ok(())
+}
+
+/// Whether `name` is one of the variables `op` reads its settings and
+/// tokens from, which all start with `OP_`.
+fn is_op_var(name: &OsStr) -> bool {
+    name.as_bytes().starts_with(b"OP_")
 }
 
 /// Under `cargo test`, `current_exe()` is the test binary, and running it
@@ -59,4 +83,27 @@ fn wait_for_daemon(config: &Config) -> Result<(), Error> {
     }
 
     Err(Error::DaemonStartTimeout(config.log_path()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn op_variables_are_recognized() {
+        for name in [
+            "OP_ACCOUNT",
+            "OP_SERVICE_ACCOUNT_TOKEN",
+            "OP_CONNECT_HOST",
+            "OP_CONNECT_TOKEN",
+            "OP_CONFIG_DIR",
+            "OP_SESSION_abc123",
+        ] {
+            assert!(is_op_var(OsStr::new(name)), "{}", name);
+        }
+        assert!(is_op_var(OsStr::from_bytes(b"OP_\xff")));
+        for name in ["PATH", "HOME", "OPENSSL_CONF", "op_account", "MY_OP_TOKEN"] {
+            assert!(!is_op_var(OsStr::new(name)), "{}", name);
+        }
+    }
 }

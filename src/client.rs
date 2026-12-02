@@ -1,3 +1,5 @@
+use std::ffi::{OsStr, OsString};
+use std::os::unix::ffi::OsStrExt;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
@@ -67,9 +69,9 @@ impl Client {
     /// The account to use given the `--account` flag and the value of
     /// `OP_ACCOUNT`. Taking the value as an argument lets tests check this
     /// without changing the process environment, which all test threads share.
-    fn resolve_account(explicit: Option<&str>, env_account: Option<String>) -> Option<String> {
+    fn resolve_account(explicit: Option<&str>, env_account: Option<OsString>) -> Option<OsString> {
         if let Some(acct) = explicit {
-            return Some(acct.to_string());
+            return Some(acct.into());
         }
         env_account.filter(|v| !v.is_empty())
     }
@@ -77,15 +79,20 @@ impl Client {
     /// Hash the reference and the identity for use as the cache key. Each
     /// field is written as a presence byte followed, when set, by its length
     /// and its bytes, so different combinations of fields never produce the
-    /// same input. The daemon receives only the hash, never the tokens.
+    /// same input. Values are hashed as raw bytes, so one that isn't valid
+    /// UTF-8 still gets its own key. The daemon receives only the hash, never
+    /// the tokens.
     fn cache_key(reference: &str, identity: &Identity) -> String {
         let fields = [
-            Some(reference),
-            identity.account.as_deref(),
-            identity.service_account_token.as_deref(),
-            identity.connect_host.as_deref(),
-            identity.connect_token.as_deref(),
-            identity.config_dir.as_deref(),
+            Some(reference.as_bytes()),
+            identity.account.as_deref().map(OsStrExt::as_bytes),
+            identity
+                .service_account_token
+                .as_deref()
+                .map(OsStrExt::as_bytes),
+            identity.connect_host.as_deref().map(OsStrExt::as_bytes),
+            identity.connect_token.as_deref().map(OsStrExt::as_bytes),
+            identity.config_dir.as_deref().map(OsStrExt::as_bytes),
         ];
         let mut hasher = blake3::Hasher::new();
         for field in fields {
@@ -93,7 +100,7 @@ impl Client {
                 Some(value) => {
                     hasher.update(&[1]);
                     hasher.update(&(value.len() as u64).to_le_bytes());
-                    hasher.update(value.as_bytes());
+                    hasher.update(value);
                 }
                 None => {
                     hasher.update(&[0]);
@@ -134,7 +141,7 @@ impl Client {
         &self,
         reference: &str,
         key: String,
-        account: Option<&str>,
+        account: Option<&OsStr>,
     ) -> Result<Vec<u8>, Error> {
         if !self.cache_unavailable.load(Ordering::Relaxed) {
             match self.cache_get(&key).await {
@@ -201,7 +208,7 @@ impl Client {
     async fn execute_op_read(
         &self,
         reference: &str,
-        account: Option<&str>,
+        account: Option<&OsStr>,
     ) -> Result<Vec<u8>, Error> {
         let timeout = Duration::from_secs(self.config.op_timeout_seconds);
         let mut cmd = Command::new(&self.config.op_path);
@@ -209,6 +216,10 @@ impl Client {
         if let Some(acct) = account {
             cmd.arg("--account").arg(acct);
         }
+        // Kill `op` if the timeout below gives up on it. Otherwise it keeps
+        // running, for example waiting on a 1Password approval whose result
+        // nobody will read.
+        cmd.kill_on_drop(true);
         let output = tokio::time::timeout(timeout, cmd.output())
         .await
         .map_err(|_| {
@@ -287,22 +298,24 @@ fn is_cacheable(reference: &str) -> bool {
 /// There is deliberately no `Debug` impl, so the tokens can't end up in a log.
 #[derive(Default)]
 struct Identity {
-    account: Option<String>,
-    service_account_token: Option<String>,
-    connect_host: Option<String>,
-    connect_token: Option<String>,
-    config_dir: Option<String>,
+    account: Option<OsString>,
+    service_account_token: Option<OsString>,
+    connect_host: Option<OsString>,
+    connect_token: Option<OsString>,
+    config_dir: Option<OsString>,
 }
 
 impl Identity {
     /// The identity given the `--account` flag and the process environment.
+    /// Values are kept as they are, so one that isn't valid UTF-8 still
+    /// counts as set.
     fn from_env(explicit_account: Option<&str>) -> Self {
-        Self::resolve(explicit_account, |name| std::env::var(name).ok())
+        Self::resolve(explicit_account, |name| std::env::var_os(name))
     }
 
     /// The identity given the `--account` flag and a lookup for environment
     /// variables. Empty values count as unset.
-    fn resolve(explicit_account: Option<&str>, env: impl Fn(&str) -> Option<String>) -> Self {
+    fn resolve(explicit_account: Option<&str>, env: impl Fn(&str) -> Option<OsString>) -> Self {
         let var = |name: &str| env(name).filter(|v| !v.is_empty());
         Self {
             account: Client::resolve_account(explicit_account, env("OP_ACCOUNT")),
@@ -316,6 +329,7 @@ impl Identity {
 
 #[cfg(test)]
 mod tests {
+    use std::os::unix::ffi::OsStringExt;
     use std::sync::atomic::AtomicUsize;
     use std::sync::Arc;
 
@@ -326,17 +340,17 @@ mod tests {
 
     /// A lookup over a fixed set of variables, standing in for the process
     /// environment.
-    fn lookup(vars: &[(&str, &str)]) -> impl Fn(&str) -> Option<String> {
-        let vars: HashMap<String, String> = vars
+    fn lookup(vars: &[(&str, &str)]) -> impl Fn(&str) -> Option<OsString> {
+        let vars: HashMap<String, OsString> = vars
             .iter()
-            .map(|(name, value)| (name.to_string(), value.to_string()))
+            .map(|(name, value)| (name.to_string(), OsString::from(value)))
             .collect();
         move |name| vars.get(name).cloned()
     }
 
     fn with_account(account: &str) -> Identity {
         Identity {
-            account: Some(account.to_string()),
+            account: Some(account.into()),
             ..Default::default()
         }
     }
@@ -372,7 +386,7 @@ mod tests {
     #[test]
     fn cache_key_different_service_account_tokens_differ() {
         let token = |value: &str| Identity {
-            service_account_token: Some(value.to_string()),
+            service_account_token: Some(value.into()),
             ..Default::default()
         };
         let key_a = Client::cache_key(REFERENCE, &token("token-a"));
@@ -382,7 +396,7 @@ mod tests {
 
     #[test]
     fn cache_key_each_identity_field_changes_key() {
-        let set = || Some("x".to_string());
+        let set = || Some(OsString::from("x"));
         let identities = [
             Identity::default(),
             Identity {
@@ -416,8 +430,8 @@ mod tests {
     #[test]
     fn cache_key_field_boundaries_matter() {
         let connect = |host: &str, token: &str| Identity {
-            connect_host: Some(host.to_string()),
-            connect_token: Some(token.to_string()),
+            connect_host: Some(host.into()),
+            connect_token: Some(token.into()),
             ..Default::default()
         };
         let key_a = Client::cache_key(REFERENCE, &connect("ab", "c"));
@@ -437,16 +451,25 @@ mod tests {
                 ("OP_CONFIG_DIR", "/home/user/.config/op"),
             ]),
         );
-        assert_eq!(identity.account.as_deref(), Some("my.1password.com"));
-        assert_eq!(identity.service_account_token.as_deref(), Some("token"));
+        assert_eq!(
+            identity.account.as_deref(),
+            Some(OsStr::new("my.1password.com"))
+        );
+        assert_eq!(
+            identity.service_account_token.as_deref(),
+            Some(OsStr::new("token"))
+        );
         assert_eq!(
             identity.connect_host.as_deref(),
-            Some("https://connect.example.com")
+            Some(OsStr::new("https://connect.example.com"))
         );
-        assert_eq!(identity.connect_token.as_deref(), Some("connect-token"));
+        assert_eq!(
+            identity.connect_token.as_deref(),
+            Some(OsStr::new("connect-token"))
+        );
         assert_eq!(
             identity.config_dir.as_deref(),
-            Some("/home/user/.config/op")
+            Some(OsStr::new("/home/user/.config/op"))
         );
     }
 
@@ -456,7 +479,27 @@ mod tests {
             Some("explicit.1password.com"),
             lookup(&[("OP_ACCOUNT", "env.1password.com")]),
         );
-        assert_eq!(identity.account.as_deref(), Some("explicit.1password.com"));
+        assert_eq!(
+            identity.account.as_deref(),
+            Some(OsStr::new("explicit.1password.com"))
+        );
+    }
+
+    #[test]
+    fn non_utf8_config_dir_gets_its_own_key() {
+        let resolve = |bytes: &[u8]| {
+            let value = OsString::from_vec(bytes.to_vec());
+            Identity::resolve(None, move |name| {
+                (name == "OP_CONFIG_DIR").then(|| value.clone())
+            })
+        };
+        // An empty value counts as unset, so the first is the default identity.
+        let identities = [resolve(b""), resolve(b"/cfg\xff"), resolve(b"/cfg\xfe")];
+        let keys: HashSet<String> = identities
+            .iter()
+            .map(|identity| Client::cache_key(REFERENCE, identity))
+            .collect();
+        assert_eq!(keys.len(), identities.len());
     }
 
     #[test]
@@ -482,15 +525,18 @@ mod tests {
     fn effective_account_explicit_wins() {
         let result = Client::resolve_account(
             Some("explicit.1password.com"),
-            Some("env.1password.com".to_string()),
+            Some("env.1password.com".into()),
         );
-        assert_eq!(result.as_deref(), Some("explicit.1password.com"));
+        assert_eq!(
+            result.as_deref(),
+            Some(OsStr::new("explicit.1password.com"))
+        );
     }
 
     #[test]
     fn effective_account_falls_back_to_env() {
-        let result = Client::resolve_account(None, Some("env.1password.com".to_string()));
-        assert_eq!(result.as_deref(), Some("env.1password.com"));
+        let result = Client::resolve_account(None, Some("env.1password.com".into()));
+        assert_eq!(result.as_deref(), Some(OsStr::new("env.1password.com")));
     }
 
     #[test]
@@ -528,7 +574,7 @@ mod tests {
 
     #[test]
     fn effective_account_ignores_empty_env() {
-        let result = Client::resolve_account(None, Some(String::new()));
+        let result = Client::resolve_account(None, Some(OsString::new()));
         assert_eq!(result, None);
     }
 
@@ -665,5 +711,68 @@ mod tests {
             "{:?}",
             result
         );
+    }
+
+    /// The state letter from `/proc/<pid>/stat`, or `None` once the process
+    /// is gone.
+    #[cfg(target_os = "linux")]
+    fn process_state(pid: u32) -> Option<char> {
+        let stat = std::fs::read_to_string(format!("/proc/{}/stat", pid)).ok()?;
+        // The command name is in parentheses and may contain spaces, so the
+        // state is the first field after the last ')'.
+        stat[stat.rfind(')')? + 1..].trim_start().chars().next()
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn timed_out_op_is_killed() {
+        let dir = tempfile::tempdir().unwrap();
+        let op = dir.path().join("op");
+        let pid_file = dir.path().join("op.pid");
+        // A fake `op` that records its pid and then hangs. It is written by
+        // `sh` so that this process never holds it open for writing: a
+        // process forked by another test at that moment would keep the
+        // descriptor until it execs, and running the script would then fail
+        // with ETXTBSY.
+        let status = std::process::Command::new("sh")
+            .arg("-c")
+            .arg(r#"printf '#!/bin/sh\necho $$ > "%s"\nexec sleep 60\n' "$1" > "$2" && chmod 700 "$2""#)
+            .arg("sh")
+            .arg(&pid_file)
+            .arg(&op)
+            .status()
+            .unwrap();
+        assert!(status.success());
+        let mut client = test_client(&dir, op.to_str().unwrap());
+        client.config.op_timeout_seconds = 1;
+
+        let result = client.execute_op_read(REFERENCE, None).await;
+        assert!(
+            matches!(&result, Err(Error::OpFailed(msg)) if msg.contains("timed out")),
+            "{:?}",
+            result
+        );
+
+        // The kill is sent when the timeout drops the child; give the kernel a
+        // moment to carry it out.
+        let pid: u32 = std::fs::read_to_string(&pid_file)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            match process_state(pid) {
+                None | Some('Z') => break,
+                Some(state) => {
+                    assert!(
+                        std::time::Instant::now() < deadline,
+                        "op is still running (state {})",
+                        state
+                    );
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+            }
+        }
     }
 }
