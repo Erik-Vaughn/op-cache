@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+- `read` and `run` no longer alter secret values that aren't valid UTF-8, such as binary file attachments. Invalid bytes were replaced with U+FFFD before the value was returned and cached.
+- `run` passes environment variables whose names or values aren't valid UTF-8 to the command unchanged instead of dropping them. It stops with an error naming the variable if an `op://` reference isn't valid UTF-8 or a secret contains a NUL byte.
+
 ## 0.2.0
 
 ### Added

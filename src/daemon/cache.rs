@@ -5,7 +5,7 @@ use std::time::Duration;
 use crate::protocol::CacheStats;
 
 pub struct Cache {
-    inner: MokaCache<String, String>,
+    inner: MokaCache<String, Vec<u8>>,
     hits: AtomicU64,
     misses: AtomicU64,
 }
@@ -24,7 +24,7 @@ impl Cache {
         }
     }
 
-    pub async fn get(&self, key: &str) -> Option<String> {
+    pub async fn get(&self, key: &str) -> Option<Vec<u8>> {
         let result = self.inner.get(key).await;
 
         if result.is_some() {
@@ -36,7 +36,7 @@ impl Cache {
         result
     }
 
-    pub async fn insert(&self, key: &str, value: String) {
+    pub async fn insert(&self, key: &str, value: Vec<u8>) {
         self.inner.insert(key.to_string(), value).await;
     }
 

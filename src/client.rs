@@ -49,7 +49,7 @@ impl Client {
     }
 
     /// Read a secret, using cache if available
-    pub async fn read(&self, reference: &str, account: Option<&str>) -> Result<String, Error> {
+    pub async fn read(&self, reference: &str, account: Option<&str>) -> Result<Vec<u8>, Error> {
         // Validate reference format
         if !reference.starts_with("op://") {
             return Err(Error::InvalidReference(format!(
@@ -92,7 +92,7 @@ impl Client {
         &self,
         reference: &str,
         account: Option<&str>,
-    ) -> Result<String, Error> {
+    ) -> Result<Vec<u8>, Error> {
         let timeout = Duration::from_secs(self.config.op_timeout_seconds);
         let mut cmd = Command::new(&self.config.op_path);
         cmd.arg("read").arg(reference);
@@ -110,10 +110,7 @@ impl Client {
         .map_err(|e| Error::OpFailed(format!("failed to execute op: {}", e)))?;
 
         if output.status.success() {
-            let value = String::from_utf8_lossy(&output.stdout)
-                .trim_end()
-                .to_string();
-            Ok(value)
+            Ok(trim_trailing_whitespace(output.stdout))
         } else {
             let stderr = String::from_utf8_lossy(&output.stderr);
             Err(Error::OpFailed(stderr.trim().to_string()))
@@ -152,9 +149,31 @@ impl Client {
     }
 }
 
+/// Remove trailing ASCII whitespace, such as the newline `op read` prints
+/// after the value. The value stays as bytes because `op` can return binary
+/// data, such as a file attachment, that isn't valid UTF-8.
+fn trim_trailing_whitespace(mut value: Vec<u8>) -> Vec<u8> {
+    let len = value.trim_ascii_end().len();
+    value.truncate(len);
+    value
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn trim_removes_only_trailing_ascii_whitespace() {
+        assert_eq!(
+            trim_trailing_whitespace(b"\xff\x00key \t\r\n".to_vec()),
+            b"\xff\x00key"
+        );
+        // A trailing no-break space (U+00A0) is part of the value.
+        assert_eq!(
+            trim_trailing_whitespace(b"key\xc2\xa0".to_vec()),
+            b"key\xc2\xa0"
+        );
+    }
 
     #[test]
     fn cache_key_without_account() {

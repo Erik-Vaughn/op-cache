@@ -7,6 +7,9 @@ mod protocol;
 mod run;
 mod spawn;
 
+use std::ffi::OsString;
+use std::io::Write;
+
 use anyhow::Result;
 use clap::Parser;
 
@@ -38,16 +41,17 @@ fn cmd_read(config: Config, reference: &str, account: Option<&str>) -> Result<()
     rt.block_on(async {
         let client = Client::new(config);
         let value = client.read(reference, account).await?;
-        print!("{}", value);
+        // Written as raw bytes because a value need not be valid UTF-8.
+        let mut stdout = std::io::stdout().lock();
+        stdout.write_all(&value)?;
+        stdout.flush()?;
         Ok(())
     })
 }
 
 fn cmd_run(config: Config, command: Vec<String>, account: Option<&str>) -> Result<()> {
-    let mut env: Vec<(String, String)> = std::env::vars_os()
-        .filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?)))
-        .collect();
-    let refs = run::collect_op_refs(&env);
+    let mut env: Vec<(OsString, OsString)> = std::env::vars_os().collect();
+    let refs = run::collect_op_refs(&env)?;
 
     if refs.is_empty() {
         // No op:// references — just exec directly
@@ -63,7 +67,7 @@ fn cmd_run(config: Config, command: Vec<String>, account: Option<&str>) -> Resul
         run::resolve_refs(&client, &refs, account).await
     })?;
 
-    env = run::build_env(&env, &resolved);
+    env = run::build_env(&env, &resolved)?;
     run::exec_command(&command[0], &command[1..], &env)
 }
 
