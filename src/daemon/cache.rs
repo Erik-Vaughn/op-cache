@@ -1,72 +1,127 @@
-use moka::future::Cache as MokaCache;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::Duration;
+use std::collections::HashMap;
+use std::sync::{Mutex, MutexGuard};
+use std::time::{Duration, Instant};
 use zeroize::Zeroizing;
 
 use crate::protocol::CacheStats;
 
+/// TTLs longer than this are shortened to it. It's still effectively
+/// forever, and it keeps adding the TTL to the current time from overflowing.
+const MAX_TTL: Duration = Duration::from_secs(100 * 365 * 24 * 60 * 60);
+
+/// Cached secrets, each kept until its TTL passes. A value is dropped, which
+/// wipes it, as soon as it leaves the map: when it's cleared, evicted,
+/// replaced, or removed after expiring.
 pub struct Cache {
-    inner: MokaCache<String, Zeroizing<Vec<u8>>>,
-    hits: AtomicU64,
-    misses: AtomicU64,
+    state: Mutex<State>,
+    max_entries: usize,
+    ttl: Duration,
+}
+
+struct State {
+    entries: HashMap<String, Entry>,
+    hits: u64,
+    misses: u64,
+}
+
+struct Entry {
+    value: Zeroizing<Vec<u8>>,
+    expires_at: Instant,
 }
 
 impl Cache {
     pub fn new(max_entries: u64, ttl_seconds: u64) -> Self {
-        let inner = MokaCache::builder()
-            .max_capacity(max_entries)
-            .time_to_live(Duration::from_secs(ttl_seconds))
-            .build();
-
         Self {
-            inner,
-            hits: AtomicU64::new(0),
-            misses: AtomicU64::new(0),
+            state: Mutex::new(State {
+                entries: HashMap::new(),
+                hits: 0,
+                misses: 0,
+            }),
+            max_entries: usize::try_from(max_entries).unwrap_or(usize::MAX),
+            ttl: Duration::from_secs(ttl_seconds).min(MAX_TTL),
         }
     }
 
-    pub async fn get(&self, key: &str) -> Option<Zeroizing<Vec<u8>>> {
-        let result = self.inner.get(key).await;
+    /// The lock is never held across an `.await`, so a plain mutex is
+    /// enough. Nothing can panic partway through changing the map, so a
+    /// poisoned lock is used as it is.
+    fn lock(&self) -> MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
 
-        if result.is_some() {
-            self.hits.fetch_add(1, Ordering::Relaxed);
+    pub fn get(&self, key: &str) -> Option<Zeroizing<Vec<u8>>> {
+        let now = Instant::now();
+        let mut guard = self.lock();
+        let state = &mut *guard;
+
+        let value = match state.entries.get(key) {
+            Some(entry) if entry.expires_at > now => Some(entry.value.clone()),
+            _ => None,
+        };
+
+        if value.is_some() {
+            state.hits += 1;
         } else {
-            self.misses.fetch_add(1, Ordering::Relaxed);
+            state.misses += 1;
+            // An expired entry is removed now instead of at the next
+            // maintenance run.
+            state.entries.remove(key);
         }
 
-        result
+        value
     }
 
-    pub async fn insert(&self, key: &str, value: Zeroizing<Vec<u8>>) {
-        self.inner.insert(key.to_string(), value).await;
+    pub fn insert(&self, key: &str, value: Zeroizing<Vec<u8>>) {
+        if self.max_entries == 0 {
+            return;
+        }
+
+        let now = Instant::now();
+        let mut state = self.lock();
+
+        if !state.entries.contains_key(key) && state.entries.len() >= self.max_entries {
+            state.remove_expired(now);
+            if state.entries.len() >= self.max_entries {
+                state.evict_soonest_to_expire();
+            }
+        }
+
+        // A value already stored under this key is dropped here.
+        state.entries.insert(
+            key.to_string(),
+            Entry {
+                value,
+                expires_at: now + self.ttl,
+            },
+        );
     }
 
-    /// Drop entries that expired or were invalidated. moka only does this
-    /// during cache operations, so without a periodic call an expired secret
-    /// can sit in memory long after its TTL.
-    pub async fn run_pending_tasks(&self) {
-        self.inner.run_pending_tasks().await;
+    /// Remove every entry whose TTL has passed. The daemon runs this on a
+    /// timer, so an expired value doesn't stay in memory until its key is
+    /// next read.
+    pub fn remove_expired(&self) {
+        self.lock().remove_expired(Instant::now());
     }
 
-    pub async fn clear(&self) {
-        self.inner.invalidate_all();
-        self.inner.run_pending_tasks().await;
-        self.hits.store(0, Ordering::Relaxed);
-        self.misses.store(0, Ordering::Relaxed);
+    pub fn clear(&self) {
+        let mut state = self.lock();
+        state.entries.clear();
+        state.hits = 0;
+        state.misses = 0;
     }
 
-    pub async fn stats(&self) -> CacheStats {
-        self.inner.run_pending_tasks().await;
-        let hits = self.hits.load(Ordering::Relaxed);
-        let misses = self.misses.load(Ordering::Relaxed);
-        let total = hits + misses;
+    pub fn stats(&self) -> CacheStats {
+        let mut state = self.lock();
+        // Count only entries that can still be served.
+        state.remove_expired(Instant::now());
+        let total = state.hits + state.misses;
 
         CacheStats {
-            entries: self.inner.entry_count(),
-            hits,
-            misses,
+            entries: state.entries.len() as u64,
+            hits: state.hits,
+            misses: state.misses,
             hit_rate: if total > 0 {
-                hits as f64 / total as f64
+                state.hits as f64 / total as f64
             } else {
                 0.0
             },
@@ -74,51 +129,128 @@ impl Cache {
     }
 }
 
+impl State {
+    fn remove_expired(&mut self, now: Instant) {
+        self.entries.retain(|_, entry| entry.expires_at > now);
+    }
+
+    fn evict_soonest_to_expire(&mut self) {
+        let soonest = self
+            .entries
+            .iter()
+            .min_by_key(|(_, entry)| entry.expires_at)
+            .map(|(key, _)| key.clone());
+
+        if let Some(key) = soonest {
+            self.entries.remove(&key);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::Duration;
 
     fn secret(value: &[u8]) -> Zeroizing<Vec<u8>> {
         Zeroizing::new(value.to_vec())
     }
 
-    #[tokio::test]
-    async fn insert_then_get_returns_the_value() {
+    /// The keys in the map, sorted, including expired ones not yet removed.
+    fn stored(cache: &Cache) -> Vec<String> {
+        let mut keys: Vec<String> = cache.lock().entries.keys().cloned().collect();
+        keys.sort();
+        keys
+    }
+
+    #[test]
+    fn insert_then_get_returns_the_value() {
         let cache = Cache::new(10, 60);
-        cache.insert("k", secret(b"v")).await;
+        cache.insert("k", secret(b"v"));
 
         assert_eq!(
-            cache.get("k").await.as_deref().map(Vec::as_slice),
+            cache.get("k").as_deref().map(Vec::as_slice),
             Some(&b"v"[..])
         );
-        assert!(cache.get("missing").await.is_none());
+        assert!(cache.get("missing").is_none());
+        let stats = cache.stats();
+        assert_eq!((stats.entries, stats.hits, stats.misses), (1, 1, 1));
     }
 
-    #[tokio::test]
-    async fn clear_drops_entries_and_resets_stats() {
+    #[test]
+    fn insert_replaces_an_existing_value() {
         let cache = Cache::new(10, 60);
-        cache.insert("k", secret(b"v")).await;
-        assert_eq!(cache.stats().await.entries, 1);
+        cache.insert("k", secret(b"old"));
+        cache.insert("k", secret(b"new"));
 
-        cache.clear().await;
-
-        assert!(cache.get("k").await.is_none());
-        let stats = cache.stats().await;
-        assert_eq!(stats.entries, 0);
-        assert_eq!(stats.hits, 0);
+        assert_eq!(
+            cache.get("k").as_deref().map(Vec::as_slice),
+            Some(&b"new"[..])
+        );
+        assert_eq!(stored(&cache), ["k"]);
     }
 
-    #[tokio::test]
-    async fn maintenance_drops_expired_entries() {
-        let cache = Cache::new(10, 1);
-        cache.insert("k", secret(b"v")).await;
-        cache.run_pending_tasks().await;
-        assert_eq!(cache.inner.entry_count(), 1);
+    #[test]
+    fn clear_drops_entries_and_resets_stats() {
+        let cache = Cache::new(10, 60);
+        cache.insert("k", secret(b"v"));
+        cache.get("k");
 
-        tokio::time::sleep(Duration::from_millis(1500)).await;
-        cache.run_pending_tasks().await;
+        cache.clear();
 
-        assert_eq!(cache.inner.entry_count(), 0);
+        assert!(stored(&cache).is_empty());
+        let stats = cache.stats();
+        assert_eq!((stats.entries, stats.hits, stats.misses), (0, 0, 0));
+    }
+
+    #[test]
+    fn maintenance_removes_only_expired_entries() {
+        let fresh = Cache::new(10, 60);
+        fresh.insert("k", secret(b"v"));
+        fresh.remove_expired();
+        assert_eq!(stored(&fresh), ["k"]);
+
+        // With a zero TTL, an entry has expired as soon as it's stored.
+        let expired = Cache::new(10, 0);
+        expired.insert("k", secret(b"v"));
+        assert_eq!(stored(&expired), ["k"]);
+        expired.remove_expired();
+        assert!(stored(&expired).is_empty());
+    }
+
+    #[test]
+    fn expired_entry_is_a_miss_and_is_removed() {
+        let cache = Cache::new(10, 0);
+        cache.insert("k", secret(b"v"));
+
+        assert!(cache.get("k").is_none());
+        assert!(stored(&cache).is_empty());
+        assert_eq!(cache.stats().misses, 1);
+    }
+
+    #[test]
+    fn full_cache_evicts_the_entry_closest_to_expiry() {
+        let cache = Cache::new(3, 60);
+        for key in ["a", "b", "c"] {
+            cache.insert(key, secret(b"v"));
+            // Gives each entry a later expiry than the one before.
+            std::thread::sleep(Duration::from_millis(1));
+        }
+
+        // Storing a key that's already there evicts nothing, and gives it
+        // the latest expiry.
+        cache.insert("a", secret(b"v2"));
+        assert_eq!(stored(&cache), ["a", "b", "c"]);
+        std::thread::sleep(Duration::from_millis(1));
+
+        cache.insert("d", secret(b"v"));
+        assert_eq!(stored(&cache), ["a", "c", "d"]);
+    }
+
+    #[test]
+    fn zero_max_entries_stores_nothing() {
+        let cache = Cache::new(0, 60);
+        cache.insert("k", secret(b"v"));
+
+        assert!(stored(&cache).is_empty());
     }
 }

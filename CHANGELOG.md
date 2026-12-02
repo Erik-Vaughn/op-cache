@@ -8,7 +8,7 @@
 - Cached values and wire buffers are zeroized. The daemon disables core dumps, marks itself non-dumpable, and can `mlockall` with `lock_memory: true` when `RLIMIT_MEMLOCK` is unlimited (otherwise it logs a warning and runs unlocked).
 - Secret values are redacted from `Debug` output (the foreground daemon logged them at debug level).
 - The daemon is started without any `OP_` environment variables, so it no longer keeps a copy of the starting client's service-account, Connect, or session token.
-- Expired and cleared entries are dropped by a 30-second maintenance task and by `clear`/`stats`.
+- Cached values are wiped from memory as soon as they're cleared, evicted, or replaced, and within 30 seconds of expiring.
 - Update `bytes` to 1.11.1 (GHSA-434x-w66g-qw3r).
 
 ### Changed
@@ -19,6 +19,7 @@
 - `read` and `run` no longer fail when the cache daemon can't be started or reached, doesn't answer within 2 seconds, or its socket directory isn't safe to use (for example, `/tmp/op-cache-<uid>` created by another user). They print a warning once per command and run `op read` directly. `stats`, `clear`, and `stop` still report the error.
 - Requests to the daemon time out after 2 seconds instead of waiting indefinitely.
 - Errors after the client has connected to the daemon are reported as `daemon request failed` instead of `failed to connect to daemon`.
+- When the cache reaches `max_entries`, the entry closest to expiring is evicted, so a new secret is always cached. Before, a new secret could be turned away while older ones were kept.
 
 ### Fixed
 - Cache entries are now also partitioned by service-account token (`OP_SERVICE_ACCOUNT_TOKEN`), Connect server (`OP_CONNECT_HOST` and `OP_CONNECT_TOKEN`), and config directory (`OP_CONFIG_DIR`), so a value read under one 1Password identity is never served under another. The daemon receives only a hash of these settings. Because the cache key format changed, entries cached by an earlier version are not reused.

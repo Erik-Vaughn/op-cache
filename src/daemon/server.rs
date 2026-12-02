@@ -55,14 +55,14 @@ impl Server {
 
         info!("daemon listening on {:?}", self.config.socket_path);
 
-        // Expired entries are only dropped when moka runs maintenance, so run
-        // it on a timer rather than waiting for the next request.
+        // An expired entry stays in memory until something removes it, so
+        // remove expired entries on a timer rather than waiting for a request.
         let maintenance_cache = Arc::clone(&self.cache);
         tokio::spawn(async move {
             let mut interval = tokio::time::interval(MAINTENANCE_INTERVAL);
             loop {
                 interval.tick().await;
-                maintenance_cache.run_pending_tasks().await;
+                maintenance_cache.remove_expired();
             }
         });
 
@@ -122,7 +122,7 @@ impl Server {
         }
 
         // Drop cached secrets explicitly rather than relying on teardown order.
-        self.cache.clear().await;
+        self.cache.clear();
 
         // Cleanup socket
         let _ = std::fs::remove_file(&self.config.socket_path);
@@ -153,7 +153,7 @@ async fn handle_connection(
 
                 debug!("received request: {:?}", request);
 
-                let response = handle_request(&request, &cache).await;
+                let response = handle_request(&request, &cache);
                 let is_shutdown = matches!(request, Request::Shutdown);
 
                 write_message(&mut stream, &response)
@@ -175,25 +175,25 @@ async fn handle_connection(
     }
 }
 
-async fn handle_request(request: &Request, cache: &Cache) -> Response {
+fn handle_request(request: &Request, cache: &Cache) -> Response {
     match request {
         Request::Get { key } => {
-            if let Some(value) = cache.get(key).await {
+            if let Some(value) = cache.get(key) {
                 Response::Hit { value }
             } else {
                 Response::Miss
             }
         }
         Request::Set { key, value } => {
-            cache.insert(key, value.clone()).await;
+            cache.insert(key, value.clone());
             Response::Stored
         }
         Request::Ping => Response::Pong,
         Request::ClearCache => {
-            cache.clear().await;
+            cache.clear();
             Response::CacheCleared
         }
-        Request::GetStats => Response::Stats(cache.stats().await),
+        Request::GetStats => Response::Stats(cache.stats()),
         Request::Shutdown => Response::ShuttingDown,
     }
 }

@@ -110,6 +110,11 @@ pub struct CacheStats {
     pub hit_rate: f64,
 }
 
+/// The largest payload `read_message` accepts, so a bad length prefix can't
+/// make it allocate without limit. `write_message` refuses to send anything
+/// larger, since the other side would reject it.
+const MAX_MESSAGE_LEN: usize = 10 * 1024 * 1024;
+
 /// Wire format: [4-byte length (big-endian)][MessagePack payload]
 pub async fn write_message<W, T>(writer: &mut W, msg: &T) -> std::io::Result<()>
 where
@@ -117,6 +122,12 @@ where
     T: Serialize,
 {
     let payload = encode(msg)?;
+    if payload.len() > MAX_MESSAGE_LEN {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "message too large",
+        ));
+    }
 
     let len = payload.len() as u32;
     writer.write_all(&len.to_be_bytes()).await?;
@@ -135,7 +146,7 @@ where
     let len = u32::from_be_bytes(len_buf) as usize;
 
     // Sanity check to prevent OOM
-    if len > 10 * 1024 * 1024 {
+    if len > MAX_MESSAGE_LEN {
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidData,
             "message too large",
@@ -274,5 +285,19 @@ mod tests {
         let result: std::io::Result<Request> = read_message(&mut b).await;
 
         assert_eq!(result.unwrap_err().kind(), std::io::ErrorKind::InvalidData);
+    }
+
+    #[tokio::test]
+    async fn oversized_message_is_not_sent() {
+        let mut sent = Vec::new();
+        let msg = Request::Set {
+            key: "k".into(),
+            value: Zeroizing::new(vec![b'v'; 11 * 1024 * 1024]),
+        };
+
+        let result = write_message(&mut sent, &msg).await;
+
+        assert_eq!(result.unwrap_err().kind(), std::io::ErrorKind::InvalidInput);
+        assert!(sent.is_empty(), "{} bytes were sent", sent.len());
     }
 }
