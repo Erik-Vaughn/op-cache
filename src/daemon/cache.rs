@@ -2,9 +2,7 @@ use std::collections::HashMap;
 use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
-use zeroize::Zeroizing;
-
-use crate::protocol::CacheStats;
+use crate::protocol::{CacheStats, Secret};
 
 /// TTLs longer than this are shortened to it. It's still effectively
 /// forever, and it keeps adding the TTL to the current time from overflowing.
@@ -26,7 +24,7 @@ struct State {
 }
 
 struct Entry {
-    value: Zeroizing<Vec<u8>>,
+    value: Secret,
     expires_at: Instant,
 }
 
@@ -50,7 +48,7 @@ impl Cache {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    pub fn get(&self, key: &str) -> Option<Zeroizing<Vec<u8>>> {
+    pub fn get(&self, key: &str) -> Option<Secret> {
         let now = Instant::now();
         let mut guard = self.lock();
         let state = &mut *guard;
@@ -72,7 +70,7 @@ impl Cache {
         value
     }
 
-    pub fn insert(&self, key: &str, value: Zeroizing<Vec<u8>>) {
+    pub fn insert(&self, key: &str, value: Secret) {
         if self.max_entries == 0 {
             return;
         }
@@ -152,8 +150,8 @@ impl State {
 mod tests {
     use super::*;
 
-    fn secret(value: &[u8]) -> Zeroizing<Vec<u8>> {
-        Zeroizing::new(value.to_vec())
+    fn secret(value: &[u8]) -> Secret {
+        Secret::new(value.to_vec())
     }
 
     /// The keys in the map, sorted, including expired ones not yet removed.
@@ -169,7 +167,7 @@ mod tests {
         cache.insert("k", secret(b"v"));
 
         assert_eq!(
-            cache.get("k").as_deref().map(Vec::as_slice),
+            cache.get("k").as_ref().map(Secret::as_bytes),
             Some(&b"v"[..])
         );
         assert!(cache.get("missing").is_none());
@@ -184,7 +182,7 @@ mod tests {
         cache.insert("k", secret(b"new"));
 
         assert_eq!(
-            cache.get("k").as_deref().map(Vec::as_slice),
+            cache.get("k").as_ref().map(Secret::as_bytes),
             Some(&b"new"[..])
         );
         assert_eq!(stored(&cache), ["k"]);

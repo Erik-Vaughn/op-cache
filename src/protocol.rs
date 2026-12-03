@@ -1,36 +1,22 @@
 use std::fmt;
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use zeroize::Zeroizing;
 
-// Secret values are bytes rather than text because `op` can return binary
-// data, such as a file attachment. `serde_bytes` encodes them as a
-// MessagePack `bin` field, which takes one byte per byte of the value.
-// They're held in `Zeroizing` so they're wiped from memory when dropped.
-
-#[derive(Serialize, Deserialize)]
+#[derive(Debug, Serialize, Deserialize)]
 pub enum Request {
-    Get {
-        key: String,
-    },
-    Set {
-        key: String,
-        #[serde(with = "secret_bytes")]
-        value: Zeroizing<Vec<u8>>,
-    },
+    Get { key: String },
+    Set { key: String, value: Secret },
     Ping,
     ClearCache,
     GetStats,
     Shutdown,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Debug, Serialize, Deserialize)]
 pub enum Response {
-    Hit {
-        #[serde(with = "secret_bytes")]
-        value: Zeroizing<Vec<u8>>,
-    },
+    Hit { value: Secret },
     Miss,
     Stored,
     Pong,
@@ -39,67 +25,41 @@ pub enum Response {
     ShuttingDown,
 }
 
-// Debug is written by hand so a logged message never contains a secret value.
-impl fmt::Debug for Request {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Request::Get { key } => f.debug_struct("Get").field("key", key).finish(),
-            Request::Set { key, value } => f
-                .debug_struct("Set")
-                .field("key", key)
-                .field("value", &Redacted(value.len()))
-                .finish(),
-            Request::Ping => f.write_str("Ping"),
-            Request::ClearCache => f.write_str("ClearCache"),
-            Request::GetStats => f.write_str("GetStats"),
-            Request::Shutdown => f.write_str("Shutdown"),
-        }
+/// A secret value. It's bytes rather than text because `op` can return
+/// binary data, such as a file attachment. It's wiped from memory when
+/// dropped, and its Debug form shows only its length, so a logged message
+/// never contains it. It's encoded as a MessagePack `bin` field, which takes
+/// one byte per byte of the value.
+#[derive(Clone)]
+pub struct Secret(Zeroizing<Vec<u8>>);
+
+impl Secret {
+    pub fn new(bytes: Vec<u8>) -> Self {
+        Self(Zeroizing::new(bytes))
+    }
+
+    pub fn as_bytes(&self) -> &[u8] {
+        &self.0
     }
 }
 
-impl fmt::Debug for Response {
+impl fmt::Debug for Secret {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Response::Hit { value } => f
-                .debug_struct("Hit")
-                .field("value", &Redacted(value.len()))
-                .finish(),
-            Response::Miss => f.write_str("Miss"),
-            Response::Stored => f.write_str("Stored"),
-            Response::Pong => f.write_str("Pong"),
-            Response::CacheCleared => f.write_str("CacheCleared"),
-            Response::Stats(stats) => f.debug_tuple("Stats").field(stats).finish(),
-            Response::ShuttingDown => f.write_str("ShuttingDown"),
-        }
+        write!(f, "<redacted {} bytes>", self.0.len())
     }
 }
 
-struct Redacted(usize);
-
-impl fmt::Debug for Redacted {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "<redacted {} bytes>", self.0)
+impl Serialize for Secret {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serde_bytes::serialize(self.as_bytes(), serializer)
     }
 }
 
-/// Encodes a secret value through `serde_bytes`, which doesn't accept
-/// `Zeroizing` values itself. Decoding copies the bytes once into a buffer of
-/// exactly their length, so no partial copies are left in freed memory.
-mod secret_bytes {
-    use serde::{Deserializer, Serializer};
-    use zeroize::Zeroizing;
-
-    pub fn serialize<S: Serializer>(
-        value: &Zeroizing<Vec<u8>>,
-        serializer: S,
-    ) -> Result<S::Ok, S::Error> {
-        serde_bytes::serialize(value.as_slice(), serializer)
-    }
-
-    pub fn deserialize<'de, D: Deserializer<'de>>(
-        deserializer: D,
-    ) -> Result<Zeroizing<Vec<u8>>, D::Error> {
-        serde_bytes::deserialize::<Vec<u8>, D>(deserializer).map(Zeroizing::new)
+/// Decoding copies the bytes once into a buffer of exactly their length, so
+/// no partial copies are left in freed memory.
+impl<'de> Deserialize<'de> for Secret {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        serde_bytes::deserialize::<Vec<u8>, D>(deserializer).map(Secret::new)
     }
 }
 
@@ -201,10 +161,10 @@ mod tests {
     fn debug_output_never_contains_the_secret() {
         let set = Request::Set {
             key: "abc".into(),
-            value: Zeroizing::new(b"hunter2-secret".to_vec()),
+            value: Secret::new(b"hunter2-secret".to_vec()),
         };
         let hit = Response::Hit {
-            value: Zeroizing::new(b"hunter2-secret".to_vec()),
+            value: Secret::new(b"hunter2-secret".to_vec()),
         };
 
         for text in [format!("{:?}", set), format!("{:#?}", hit)] {
@@ -222,7 +182,7 @@ mod tests {
     fn encode_allocates_exactly_the_serialized_size() {
         let msg = Request::Set {
             key: "k".repeat(64),
-            value: Zeroizing::new(vec![b'v'; 5000]),
+            value: Secret::new(vec![b'v'; 5000]),
         };
 
         let payload = encode(&msg).unwrap();
@@ -236,7 +196,7 @@ mod tests {
         let (mut a, mut b) = tokio::io::duplex(64 * 1024);
         let msg = Request::Set {
             key: "key".into(),
-            value: Zeroizing::new(BINARY.to_vec()),
+            value: Secret::new(BINARY.to_vec()),
         };
 
         write_message(&mut a, &msg).await.unwrap();
@@ -245,7 +205,7 @@ mod tests {
         match received {
             Request::Set { key, value } => {
                 assert_eq!(key, "key");
-                assert_eq!(value.as_slice(), BINARY);
+                assert_eq!(value.as_bytes(), BINARY);
             }
             other => panic!("unexpected request: {:?}", other),
         }
@@ -255,20 +215,20 @@ mod tests {
     async fn hit_response_keeps_non_utf8_bytes() {
         let (mut a, mut b) = tokio::io::duplex(64 * 1024);
         let msg = Response::Hit {
-            value: Zeroizing::new(BINARY.to_vec()),
+            value: Secret::new(BINARY.to_vec()),
         };
 
         write_message(&mut a, &msg).await.unwrap();
         let received: Response = read_message(&mut b).await.unwrap();
 
-        assert!(matches!(received, Response::Hit { value } if value.as_slice() == BINARY));
+        assert!(matches!(received, Response::Hit { value } if value.as_bytes() == BINARY));
     }
 
     #[test]
     fn values_are_encoded_one_byte_per_byte() {
         // Encoded as a list of numbers, this value would take 2000 bytes.
         let msg = Response::Hit {
-            value: Zeroizing::new(vec![0xff; 1000]),
+            value: Secret::new(vec![0xff; 1000]),
         };
 
         let encoded = rmp_serde::to_vec(&msg).unwrap();
@@ -293,7 +253,7 @@ mod tests {
         let mut sent = Vec::new();
         let msg = Request::Set {
             key: "k".into(),
-            value: Zeroizing::new(vec![b'v'; 11 * 1024 * 1024]),
+            value: Secret::new(vec![b'v'; 11 * 1024 * 1024]),
         };
 
         let result = write_message(&mut sent, &msg).await;

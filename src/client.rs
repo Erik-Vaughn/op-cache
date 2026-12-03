@@ -5,12 +5,11 @@ use std::time::Duration;
 
 use tokio::net::UnixStream;
 use tokio::process::Command;
-use zeroize::Zeroizing;
 
 use crate::config::Config;
 use crate::error::Error;
 use crate::fsutil;
-use crate::protocol::{read_message, write_message, CacheStats, Request, Response};
+use crate::protocol::{read_message, write_message, CacheStats, Request, Response, Secret};
 use crate::spawn::ensure_daemon_running;
 
 /// How long to wait for the daemon to answer a request. A healthy daemon
@@ -153,7 +152,7 @@ impl Client {
                     let _ = self
                         .send_request(Request::Set {
                             key,
-                            value: Zeroizing::new(value.clone()),
+                            value: Secret::new(value.clone()),
                         })
                         .await;
 
@@ -203,7 +202,7 @@ impl Client {
         };
 
         match response {
-            Response::Hit { value } => Ok(Some(value.to_vec())),
+            Response::Hit { value } => Ok(Some(value.as_bytes().to_vec())),
             Response::Miss => Ok(None),
             other => Err(unexpected(other)),
         }
@@ -671,7 +670,7 @@ mod tests {
                     continue;
                 };
                 let hit = Response::Hit {
-                    value: Zeroizing::new(b"cached".to_vec()),
+                    value: Secret::new(b"cached".to_vec()),
                 };
                 write_message(&mut stream, &hit).await.unwrap();
             }
@@ -738,7 +737,7 @@ mod tests {
             while let Ok((mut stream, _)) = listener.accept().await {
                 if read_message::<_, Request>(&mut stream).await.is_ok() {
                     let hit = Response::Hit {
-                        value: Zeroizing::new(b"hunter2-secret".to_vec()),
+                        value: Secret::new(b"hunter2-secret".to_vec()),
                     };
                     let _ = write_message(&mut stream, &hit).await;
                 }
