@@ -34,12 +34,26 @@ fn main() -> Result<()> {
     }
 }
 
-fn cmd_read(config: Config, reference: &str, account: Option<&str>) -> Result<()> {
-    let rt = tokio::runtime::Builder::new_current_thread()
+/// The single-threaded runtime that every command, and the daemon, runs on.
+pub(crate) fn runtime() -> std::io::Result<tokio::runtime::Runtime> {
+    tokio::runtime::Builder::new_current_thread()
         .enable_all()
-        .build()?;
+        .build()
+}
 
-    rt.block_on(async {
+/// Run `f` with a client if a daemon is running; otherwise print "daemon not
+/// running". These commands never start a daemon.
+fn with_running_daemon(config: Config, f: impl AsyncFnOnce(&Client) -> Result<()>) -> Result<()> {
+    if !daemon::is_running(&config) {
+        println!("daemon not running");
+        return Ok(());
+    }
+    let client = Client::new(config);
+    runtime()?.block_on(f(&client))
+}
+
+fn cmd_read(config: Config, reference: &str, account: Option<&str>) -> Result<()> {
+    runtime()?.block_on(async {
         let client = Client::new(config);
         let value = client.read(reference, account).await?;
         // Written as raw bytes because a value need not be valid UTF-8.
@@ -59,11 +73,7 @@ fn cmd_run(config: Config, command: Vec<OsString>, account: Option<&str>) -> Res
         return run::exec_command(&command[0], &command[1..], &env);
     }
 
-    let rt = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()?;
-
-    let resolved = rt.block_on(async {
+    let resolved = runtime()?.block_on(async {
         let client = Client::new(config);
         run::resolve_refs(&client, &refs, account).await
     })?;
@@ -73,18 +83,8 @@ fn cmd_run(config: Config, command: Vec<OsString>, account: Option<&str>) -> Res
 }
 
 fn cmd_status(config: Config) -> Result<()> {
-    if !daemon::is_running(&config) {
-        println!("daemon not running");
-        return Ok(());
-    }
-
     let pid = daemon::get_pid(&config);
-    let rt = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()?;
-
-    rt.block_on(async {
-        let client = Client::new(config);
+    with_running_daemon(config, async |client| {
         client.ping().await?;
         match pid {
             Some(pid) => println!("daemon running (pid {})", pid),
@@ -95,17 +95,7 @@ fn cmd_status(config: Config) -> Result<()> {
 }
 
 fn cmd_stats(config: Config) -> Result<()> {
-    if !daemon::is_running(&config) {
-        println!("daemon not running");
-        return Ok(());
-    }
-
-    let rt = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()?;
-
-    rt.block_on(async {
-        let client = Client::new(config);
+    with_running_daemon(config, async |client| {
         let stats = client.stats().await?;
 
         println!("Cache Statistics:");
@@ -119,17 +109,7 @@ fn cmd_stats(config: Config) -> Result<()> {
 }
 
 fn cmd_clear(config: Config) -> Result<()> {
-    if !daemon::is_running(&config) {
-        println!("daemon not running");
-        return Ok(());
-    }
-
-    let rt = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()?;
-
-    rt.block_on(async {
-        let client = Client::new(config);
+    with_running_daemon(config, async |client| {
         client.clear().await?;
         println!("cache cleared");
         Ok(())
@@ -137,17 +117,7 @@ fn cmd_clear(config: Config) -> Result<()> {
 }
 
 fn cmd_stop(config: Config) -> Result<()> {
-    if !daemon::is_running(&config) {
-        println!("daemon not running");
-        return Ok(());
-    }
-
-    let rt = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()?;
-
-    rt.block_on(async {
-        let client = Client::new(config);
+    with_running_daemon(config, async |client| {
         client.stop().await?;
         println!("daemon stopped");
         Ok(())

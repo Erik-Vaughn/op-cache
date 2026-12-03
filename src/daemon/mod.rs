@@ -170,13 +170,9 @@ fn run_daemon_inner(config: Config) -> Result<(), Error> {
 
     info!("daemon starting with pid {}", std::process::id());
 
-    // Create tokio runtime
-    let rt = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
+    let rt = crate::runtime()
         .map_err(|e| Error::Internal(format!("failed to create runtime: {}", e)))?;
 
-    // Run server
     rt.block_on(async {
         let server = Server::new(config);
         server.run().await
