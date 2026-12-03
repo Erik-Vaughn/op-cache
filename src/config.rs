@@ -1,11 +1,12 @@
-use anyhow::Result;
-use serde::{Deserialize, Serialize};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
+use anyhow::Result;
+use serde::Deserialize;
+
 /// An unknown key is an error, so a misspelled setting is reported instead
 /// of silently left at its default.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
     #[serde(default = "default_socket_path")]
@@ -133,6 +134,16 @@ impl Config {
             );
         }
 
+        // The socket, pid file, and log file are named after the last part of
+        // the path and live in the directory above it, so `/` or a path ending
+        // in `..` can't hold them.
+        if config.socket_path.file_name().is_none() {
+            anyhow::bail!(
+                "socket_path must end in a file name, not {:?}",
+                config.socket_path
+            );
+        }
+
         // A longer path can't be bound or connected to, so a daemon could
         // never start.
         let len = config.socket_path.as_os_str().len();
@@ -153,12 +164,11 @@ impl Config {
         Ok(config)
     }
 
-    /// Directory that holds the socket, pid file, and log file.
+    /// Directory that holds the socket, pid file, and log file. `parse` only
+    /// accepts an absolute socket path that ends in a file name, so it always
+    /// has a parent; if one doesn't, this is `/`, never a relative path.
     pub fn socket_dir(&self) -> &Path {
-        match self.socket_path.parent() {
-            Some(parent) if !parent.as_os_str().is_empty() => parent,
-            _ => Path::new("."),
-        }
+        self.socket_path.parent().unwrap_or(Path::new("/"))
     }
 
     pub fn pid_path(&self) -> PathBuf {
@@ -242,8 +252,8 @@ mod tests {
     #[test]
     fn unknown_key_is_an_error() {
         let err = Config::parse("ttl_second: 60\n").unwrap_err();
-        assert!(err.to_string().contains("ttl_second"), "{err}");
-        assert!(!err.to_string().contains('\n'), "{err}");
+        assert!(err.to_string().contains("ttl_second"), "{}", err);
+        assert!(!err.to_string().contains('\n'), "{}", err);
     }
 
     #[test]
@@ -265,13 +275,13 @@ mod tests {
         let file = dir.path().join("file");
         std::fs::write(&file, "").unwrap();
         let err = Config::load_from(Some(file.join("config.yaml"))).unwrap_err();
-        assert!(err.to_string().contains("failed to load"), "{err}");
+        assert!(err.to_string().contains("failed to load"), "{}", err);
     }
 
     #[test]
     fn zero_op_timeout_is_rejected() {
         let err = Config::parse("op_timeout_seconds: 0\n").unwrap_err();
-        assert!(err.to_string().contains("at least 1"), "{err}");
+        assert!(err.to_string().contains("at least 1"), "{}", err);
         assert!(Config::parse("op_timeout_seconds: 1\n").is_ok());
     }
 
@@ -287,7 +297,7 @@ mod tests {
 
         assert!(Config::parse(&format!("socket_path: {}\n", longest)).is_ok());
         let err = Config::parse(&format!("socket_path: {}\n", too_long)).unwrap_err();
-        assert!(err.to_string().contains("must be at most"), "{err}");
+        assert!(err.to_string().contains("must be at most"), "{}", err);
     }
 
     #[test]
@@ -305,11 +315,15 @@ mod tests {
     }
 
     #[test]
-    fn socket_dir_of_bare_filename_is_current_dir() {
-        let config = Config {
-            socket_path: PathBuf::from("op-cache.sock"),
-            ..Config::default()
-        };
-        assert_eq!(config.socket_dir(), Path::new("."));
+    fn socket_path_without_file_name_is_rejected() {
+        for path in ["/", "/run/.."] {
+            let err = Config::parse(&format!("socket_path: {}\n", path)).unwrap_err();
+            assert!(
+                err.to_string().contains("must end in a file name"),
+                "{}: {}",
+                path,
+                err
+            );
+        }
     }
 }

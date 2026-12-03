@@ -1,5 +1,6 @@
-use serde::{Deserialize, Serialize};
 use std::fmt;
+
+use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use zeroize::Zeroizing;
 
@@ -8,7 +9,7 @@ use zeroize::Zeroizing;
 // MessagePack `bin` field, which takes one byte per byte of the value.
 // They're held in `Zeroizing` so they're wiped from memory when dropped.
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Serialize, Deserialize)]
 pub enum Request {
     Get {
         key: String,
@@ -24,7 +25,7 @@ pub enum Request {
     Shutdown,
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Serialize, Deserialize)]
 pub enum Response {
     Hit {
         #[serde(with = "secret_bytes")]
@@ -102,7 +103,7 @@ mod secret_bytes {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Serialize, Deserialize)]
 pub struct CacheStats {
     pub entries: u64,
     pub hits: u64,

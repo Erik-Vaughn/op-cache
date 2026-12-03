@@ -1,6 +1,7 @@
 use std::os::unix::fs::PermissionsExt;
 use std::sync::Arc;
 use std::time::Duration;
+
 use tokio::net::{UnixListener, UnixStream};
 use tokio::signal::unix::{signal, SignalKind};
 use tokio::sync::watch;
@@ -61,7 +62,7 @@ impl Server {
             )));
         }
 
-        info!("daemon listening on {:?}", self.config.socket_path);
+        info!("daemon listening on {}", self.config.socket_path.display());
 
         // An expired entry stays in memory until something removes it, so
         // remove expired entries on a timer rather than waiting for a request.

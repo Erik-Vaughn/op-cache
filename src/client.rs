@@ -529,7 +529,7 @@ mod tests {
     }
 
     #[test]
-    fn effective_account_explicit_wins() {
+    fn resolve_account_explicit_wins() {
         let result = Client::resolve_account(
             Some("explicit.1password.com"),
             Some("env.1password.com".into()),
@@ -541,13 +541,13 @@ mod tests {
     }
 
     #[test]
-    fn effective_account_falls_back_to_env() {
+    fn resolve_account_falls_back_to_env() {
         let result = Client::resolve_account(None, Some("env.1password.com".into()));
         assert_eq!(result.as_deref(), Some(OsStr::new("env.1password.com")));
     }
 
     #[test]
-    fn effective_account_none_when_unset() {
+    fn resolve_account_none_when_unset() {
         let result = Client::resolve_account(None, None);
         assert_eq!(result, None);
     }
@@ -580,7 +580,7 @@ mod tests {
     }
 
     #[test]
-    fn effective_account_ignores_empty_env() {
+    fn resolve_account_ignores_empty_env() {
         let result = Client::resolve_account(None, Some(OsString::new()));
         assert_eq!(result, None);
     }

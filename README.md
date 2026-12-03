@@ -122,7 +122,7 @@ lock_memory: false      # mlockall the daemon so secrets never reach swap
 
 All settings are optional - sensible defaults are used. A key not listed above is an error, so a misspelled setting isn't silently ignored.
 
-`socket_path` must be an absolute path of at most 107 bytes (the limit for a socket on Linux); `~` is not expanded. The socket, pid file, and log file live in the same directory. It must be owned by you and not writable by anyone else (a `/tmp/op-cache.sock` path from an older config is refused for that reason). If the directory doesn't exist, `op-cache` creates it, and any missing parent directories, with mode 0700.
+`socket_path` must be an absolute path ending in a file name, of at most 107 bytes (the limit for a socket on Linux); `~` is not expanded. The socket, pid file, and log file live in the same directory. It must be owned by you and not writable by anyone else (a `/tmp/op-cache.sock` path from an older config is refused for that reason). If the directory doesn't exist, `op-cache` creates it, and any missing parent directories, with mode 0700.
 
 `lock_memory: true` only takes effect when the `RLIMIT_MEMLOCK` hard limit is unlimited, because every secret the daemon later receives must be locked too. With a finite limit (8 MiB on many systems) the daemon writes a warning to its log file and runs unlocked. To use it, make the limit unlimited, for example with `LimitMEMLOCK=infinity` in a systemd unit or a `memlock unlimited` line in `/etc/security/limits.conf`.
 
