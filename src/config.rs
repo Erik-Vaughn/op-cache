@@ -1,6 +1,6 @@
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
-use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
 use std::path::Path;
 use std::path::PathBuf;
 
@@ -97,9 +97,17 @@ impl Config {
             .unwrap_or_else(default_runtime_dir)
     }
 
+    /// Create the runtime directory with mode 0700 if it is missing, then
+    /// check that it is a real directory owned by the current user that no
+    /// other user can write to. An existing directory is never chmodded,
+    /// because `socket_path` may point into one the user relies on, such as
+    /// their home directory.
     pub fn ensure_runtime_dir_secure(&self) -> Result<()> {
         let dir = self.runtime_dir();
-        std::fs::create_dir_all(&dir)?;
+        std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(&dir)?;
 
         let metadata = std::fs::symlink_metadata(&dir)?;
         if !metadata.is_dir() {
@@ -116,10 +124,78 @@ impl Config {
         }
 
         let mode = metadata.permissions().mode() & 0o777;
-        if mode != 0o700 {
-            std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))?;
+        if mode & 0o022 != 0 {
+            anyhow::bail!(
+                "runtime directory is writable by other users (mode {:o}): {:?}; \
+                 set socket_path to a file in a directory only you can write to",
+                mode,
+                dir
+            );
         }
 
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn scratch_dir(name: &str) -> PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("op-cache-test-{}-{}", std::process::id(), name));
+        let _ = std::fs::remove_dir_all(&dir);
+        dir
+    }
+
+    fn config_in(dir: &Path) -> Config {
+        Config {
+            socket_path: dir.join("op-cache.sock"),
+            ..Config::default()
+        }
+    }
+
+    fn mode_of(dir: &Path) -> u32 {
+        std::fs::metadata(dir).unwrap().permissions().mode() & 0o777
+    }
+
+    #[test]
+    fn missing_runtime_dir_is_created_private() {
+        let root = scratch_dir("create");
+        let dir = root.join("runtime");
+
+        config_in(&dir).ensure_runtime_dir_secure().unwrap();
+        assert_eq!(mode_of(&dir) & 0o077, 0);
+
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn existing_runtime_dir_is_left_unchanged() {
+        let dir = scratch_dir("existing");
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        config_in(&dir).ensure_runtime_dir_secure().unwrap();
+        assert_eq!(mode_of(&dir), 0o755);
+
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn runtime_dir_writable_by_others_is_refused() {
+        let dir = scratch_dir("writable");
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o777)).unwrap();
+
+        let err = config_in(&dir).ensure_runtime_dir_secure().unwrap_err();
+        assert!(
+            err.to_string().contains("writable by other users"),
+            "{}",
+            err
+        );
+        assert_eq!(mode_of(&dir), 0o777);
+
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }
