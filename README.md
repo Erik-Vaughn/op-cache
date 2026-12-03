@@ -150,7 +150,7 @@ Values larger than about 10 MiB aren't cached, so every read of one runs `op rea
 - `op-cache clear` immediately wipes all cached secrets from the daemon's memory
 - Daemon stops cleanly on `op-cache stop` or system shutdown
 
-What this does not protect against: any process running as your user can still ask the daemon for a secret it can name, without a 1Password prompt, until the TTL expires or you run `op-cache clear` - the cache outlives your 1Password lock state. Plaintext copies also exist briefly in the client process and in kernel socket buffers, and can't be wiped from there.
+What this does not protect against: any process running as your user can still ask the daemon for a secret it can name, without a 1Password prompt, until the TTL expires or you run `op-cache clear` - the cache outlives your 1Password lock state. Plaintext copies also exist briefly in the client process and in kernel socket and pipe buffers. The client doesn't wipe its copies: `read` exits as soon as it has written the value and `run` replaces itself with your command, which hands its memory back to the kernel, and some copies, such as those the standard library makes to start the command, are out of its reach anyway.
 
 ## License
 
