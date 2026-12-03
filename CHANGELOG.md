@@ -8,10 +8,9 @@ Run `op-cache stop` before upgrading. The default socket has moved from `/tmp/op
 ### Security
 - The socket, pid file, and log file now live in a private per-user directory (`$XDG_RUNTIME_DIR/op-cache`, falling back to `/tmp/op-cache-<uid>`) instead of `/tmp`. The directory is created 0700 and a socket directory that is a symlink, owned by another user, or writable by others is refused. The pid and log files are opened 0600 with `O_NOFOLLOW`.
 - The client and daemon verify the socket peer's UID before exchanging secrets.
-- Cached values and wire buffers are zeroized. The daemon disables core dumps, marks itself non-dumpable, and can `mlockall` with `lock_memory: true` when `RLIMIT_MEMLOCK` is unlimited (otherwise it logs a warning and runs unlocked).
+- Cached values and wire buffers are zeroized. Cached values are wiped from memory as soon as they're cleared, evicted, or replaced, and within 30 seconds of expiring. The daemon disables core dumps, marks itself non-dumpable, and can `mlockall` with `lock_memory: true` when `RLIMIT_MEMLOCK` is unlimited (otherwise it logs a warning and runs unlocked).
 - Secret values are redacted from `Debug` output (the foreground daemon logged them at debug level).
 - The daemon is started without any `OP_` environment variables, so it no longer keeps a copy of the starting client's service-account, Connect, or session token.
-- Cached values are wiped from memory as soon as they're cleared, evicted, or replaced, and within 30 seconds of expiring.
 - Update `bytes` to 1.11.1 (GHSA-434x-w66g-qw3r).
 - Update `anyhow`, `tokio`, and `rustix` past unsoundness advisories RUSTSEC-2026-0190, RUSTSEC-2026-0386, and RUSTSEC-2026-0486, and replace the yanked `pin-project-lite` 0.2.16.
 
@@ -20,16 +19,19 @@ Run `op-cache stop` before upgrading. The default socket has moved from `/tmp/op
 - References with `?attribute=otp` (or the short form `?attr=otp`) are never cached.
 - `op read` is called with `--no-newline` and its output is no longer trimmed, so multi-line secrets keep their exact bytes.
 - A running daemon is detected by connecting to its socket instead of checking the pid, so a stale or recycled pid no longer blocks a restart.
-- `read` and `run` no longer fail when the cache daemon can't be started or reached, doesn't answer within 2 seconds, or its socket directory isn't safe to use (for example, `/tmp/op-cache-<uid>` created by another user). They print a warning once per command and run `op read` directly. `status`, `stats`, `clear`, and `stop` report the error if the socket directory isn't safe to use or a running daemon can't be used.
 - Requests to the daemon time out after 2 seconds instead of waiting indefinitely.
+- `read` and `run` no longer fail when the cache daemon can't be started or reached, times out, or its socket directory isn't safe to use (for example, `/tmp/op-cache-<uid>` created by another user). They print a warning once per command and run `op read` directly. `status`, `stats`, `clear`, and `stop` report the error if the socket directory isn't safe to use or a running daemon can't be used.
 - Errors after the client has connected to the daemon are reported as `daemon request failed` instead of `failed to connect to daemon`.
 - When the cache reaches `max_entries`, the entry closest to expiring is evicted, so a new secret is always cached. Before, a new secret could be turned away while older ones were kept.
-- A relative `socket_path` is rejected when the config is loaded. The background daemon runs from `/`, so it couldn't use one. So is a `socket_path` that doesn't end in a file name, such as `/`.
-- A `socket_path` longer than a socket allows (107 bytes on Linux) and `op_timeout_seconds: 0` are rejected when the config is loaded. Before, the first made every command wait 5 seconds for a daemon that couldn't start, and the second made every `op read` time out.
+- These are rejected when the config is loaded:
+  - an unknown key, so a misspelled setting is reported instead of silently left at its default;
+  - a relative `socket_path`, which the background daemon couldn't use because it runs from `/`;
+  - a `socket_path` that doesn't end in a file name, such as `/`;
+  - a `socket_path` longer than a socket allows (107 bytes on Linux), which made every command wait 5 seconds for a daemon that couldn't start;
+  - `op_timeout_seconds: 0`, which made every `op read` time out.
 - Errors reading or parsing the config file name the file and fit on one line. A config file whose directory can't be read is reported instead of being treated as missing.
 - The config file is parsed with `serde-saphyr` instead of the deprecated `serde_yaml`.
 - Requires Rust 1.89 or later.
-- An unknown key in the config file is an error instead of being ignored, so a misspelled setting is reported instead of silently left at its default.
 - `stats` and `clear` no longer start the daemon; if it isn't running they print `daemon not running`.
 
 ### Fixed

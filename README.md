@@ -26,7 +26,7 @@ op-cache is built and tested on Linux. The code has branches for macOS and the B
 ## Usage
 
 ```bash
-# Read a secret (auto-starts daemon if needed); the value is printed exactly, with no trailing newline
+# Read a secret (auto-starts daemon if needed)
 op-cache read op://vault/item/field
 
 # Check daemon status
@@ -99,7 +99,7 @@ Cache Statistics:
 ```
 
 1. Client checks daemon cache for the secret
-2. On cache hit: return immediately (~1-2ms)
+2. On cache hit: return immediately
 3. On cache miss: client runs `op read`, stores result in cache, returns value
 4. The first `read` or `run` that needs the daemon starts it
 5. If the daemon can't be started, doesn't answer within 2 seconds, or its socket directory isn't safe to use, the client prints a warning and runs `op read` directly, so a broken cache never breaks a read. A socket served by another user's process is reported as an error instead
@@ -122,7 +122,7 @@ lock_memory: false      # mlockall the daemon so secrets never reach swap
 
 All settings are optional - sensible defaults are used. A key not listed above is an error, so a misspelled setting isn't silently ignored.
 
-`socket_path` must be an absolute path ending in a file name, of at most 107 bytes (the limit for a socket on Linux); `~` is not expanded. The socket, pid file, and log file live in the same directory. It must be owned by you and not writable by anyone else (a `/tmp/op-cache.sock` path from an older config is refused for that reason). If the directory doesn't exist, `op-cache` creates it, and any missing parent directories, with mode 0700.
+`socket_path` must be an absolute path ending in a file name, of at most 107 bytes (the limit for a socket on Linux); `~` is not expanded. The socket, pid file, and log file live in the same directory, which must be a real directory (not a symlink), owned by you, and not writable by anyone else (a `/tmp/op-cache.sock` path from an older config is refused for that reason). If the directory doesn't exist, `op-cache` creates it, and any missing parent directories, with mode 0700.
 
 `lock_memory: true` only takes effect when the `RLIMIT_MEMLOCK` hard limit is unlimited, because every secret the daemon later receives must be locked too. With a finite limit (8 MiB on many systems) the daemon writes a warning to its log file and runs unlocked. To use it, make the limit unlimited, for example with `LimitMEMLOCK=infinity` in a systemd unit or a `memlock unlimited` line in `/etc/security/limits.conf`.
 
@@ -138,16 +138,15 @@ Values larger than about 10 MiB aren't cached, so every read of one runs `op rea
 
 ## Security Notes
 
-- Secrets are cached in memory only (never written to disk)
-- The socket, pid file, and log file are created 0600 inside a 0700 directory that only you can write to; the client refuses a directory that is a symlink, owned by someone else, or writable by others
+- Secrets are kept in the daemon's memory, never in a file. Unless `lock_memory` takes effect, the system can swap that memory to disk
+- The socket, pid file, and log file are created 0600, in a directory only you can write to (see Configuration)
 - Both sides check the socket peer's UID (`SO_PEERCRED`) before exchanging any secret, so a client never sends a secret to another user's process
 - Cached values are kept separate for each 1Password identity: the account (`--account` or `OP_ACCOUNT`), service-account token (`OP_SERVICE_ACCOUNT_TOKEN`), Connect server (`OP_CONNECT_HOST` and `OP_CONNECT_TOKEN`), and config directory (`OP_CONFIG_DIR`). These settings are hashed into the cache key; the daemon never receives the tokens.
 - Without any of those settings, `op` uses the account you most recently signed in to, which op-cache can't see. If you use more than one account, set `OP_ACCOUNT` or pass `--account`, or run `op-cache clear` after switching accounts.
-- Cached values are wiped from memory as soon as they're cleared, evicted, or replaced, and within 30 seconds of expiring; the daemon disables core dumps, marks itself non-dumpable, and (with `lock_memory`) locks its pages
-- TTL ensures secrets expire (default 15 minutes); expired entries are dropped every 30 seconds
+- Secrets expire after the TTL (default 15 minutes). Cached values are wiped from memory within 30 seconds of expiring, and at once when they're evicted or replaced or `op-cache clear` clears them
+- The daemon disables core dumps, marks itself non-dumpable, and (with `lock_memory`) locks its pages
 - References with `?attribute=otp` or `?attr=otp` are never cached
 - Secret values are never written to the log, even at debug level
-- `op-cache clear` immediately wipes all cached secrets from the daemon's memory
 - Daemon stops cleanly on `op-cache stop` or system shutdown
 
 What this does not protect against: any process running as your user can still ask the daemon for a secret it can name, without a 1Password prompt, until the TTL expires or you run `op-cache clear` - the cache outlives your 1Password lock state. Plaintext copies also exist briefly in the client process and in kernel socket and pipe buffers. The client doesn't wipe its copies: `read` exits as soon as it has written the value and `run` replaces itself with your command, which hands its memory back to the kernel, and some copies, such as those the standard library makes to start the command, are out of its reach anyway.
