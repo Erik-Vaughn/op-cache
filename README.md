@@ -144,7 +144,7 @@ Values larger than about 10 MiB aren't cached, so every read of one runs `op rea
 - Cached values are kept separate for each 1Password identity: the account (`--account` or `OP_ACCOUNT`), service-account token (`OP_SERVICE_ACCOUNT_TOKEN`), Connect server (`OP_CONNECT_HOST` and `OP_CONNECT_TOKEN`), and config directory (`OP_CONFIG_DIR`). These settings are hashed into the cache key; the daemon never receives the tokens.
 - Without any of those settings, `op` uses the account you most recently signed in to, which op-cache can't see. If you use more than one account, set `OP_ACCOUNT` or pass `--account`, or run `op-cache clear` after switching accounts.
 - Secrets expire after the TTL (default 15 minutes). Cached values are wiped from memory within 30 seconds of expiring, and at once when they're evicted or replaced or `op-cache clear` clears them
-- The daemon disables core dumps, marks itself non-dumpable, and (with `lock_memory`) locks its pages
+- The daemon disables core dumps, marks itself non-dumpable on Linux, and (with `lock_memory`) locks its pages
 - References with `?attribute=otp` or `?attr=otp` are never cached
 - Secret values are never written to the log, even at debug level
 - Daemon stops cleanly on `op-cache stop` or system shutdown

@@ -55,7 +55,8 @@ pub fn peer_uid(socket: &impl AsRawFd) -> io::Result<u32> {
 }
 
 /// Fail unless the process on the other end of `socket` runs as the current
-/// user. Call this before sending or serving any secret.
+/// user. Call this before exchanging any secret, so none is sent to another
+/// user's process or accepted from one.
 pub fn verify_peer(socket: &impl AsRawFd) -> Result<(), Error> {
     let peer = peer_uid(socket)
         .map_err(|e| Error::UntrustedPeer(format!("could not read peer credentials: {}", e)))?;

@@ -186,8 +186,9 @@ fn run_daemon_inner(config: Config) -> Result<(), Error> {
 }
 
 /// Keep secrets out of core dumps, out of ptrace/`/proc/<pid>/mem` reach of
-/// other same-user processes, and (optionally) out of swap. Each step is best
-/// effort: a failure is logged and the daemon keeps running.
+/// other same-user processes (Linux and Android only), and (optionally) out
+/// of swap. Each step is best effort: a failure is logged and the daemon
+/// keeps running.
 fn harden_process(config: &Config) {
     let no_core = libc::rlimit {
         rlim_cur: 0,

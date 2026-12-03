@@ -8,7 +8,7 @@ Run `op-cache stop` before upgrading. The default socket has moved from `/tmp/op
 ### Security
 - The socket, pid file, and log file now live in a private per-user directory (`$XDG_RUNTIME_DIR/op-cache`, falling back to `/tmp/op-cache-<uid>`) instead of `/tmp`. The directory is created 0700 and a socket directory that is a symlink, owned by another user, or writable by others is refused. The pid and log files are opened 0600 with `O_NOFOLLOW`.
 - The client and daemon verify the socket peer's UID before exchanging secrets.
-- Cached values and wire buffers are zeroized. Cached values are wiped from memory as soon as they're cleared, evicted, or replaced, and within 30 seconds of expiring. The daemon disables core dumps, marks itself non-dumpable, and can `mlockall` with `lock_memory: true` when `RLIMIT_MEMLOCK` is unlimited (otherwise it logs a warning and runs unlocked).
+- Cached values and wire buffers are zeroized. Cached values are wiped from memory as soon as they're cleared, evicted, or replaced, and within 30 seconds of expiring. The daemon disables core dumps, marks itself non-dumpable on Linux, and can `mlockall` with `lock_memory: true` when `RLIMIT_MEMLOCK` is unlimited (otherwise it logs a warning and runs unlocked).
 - Secret values are redacted from `Debug` output (the foreground daemon logged them at debug level).
 - The daemon is started without any `OP_` environment variables, so it no longer keeps a copy of the starting client's service-account, Connect, or session token.
 - Update `bytes` to 1.11.1 (GHSA-434x-w66g-qw3r).

@@ -36,7 +36,8 @@ impl Client {
         let stream = UnixStream::connect(&self.config.socket_path)
             .await
             .map_err(Error::ConnectionFailed)?;
-        // Check who is listening before any secret is sent to them.
+        // Check who is listening before sending them a secret or trusting a
+        // value they send back.
         fsutil::verify_peer(&stream)?;
         Ok(stream)
     }

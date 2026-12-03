@@ -32,8 +32,10 @@ pub struct Config {
 }
 
 /// Prefer `$XDG_RUNTIME_DIR` (a per-user 0700 tmpfs); otherwise use a
-/// per-user directory under `/tmp`. Either way the socket lives in a
-/// directory that `fsutil::ensure_private_dir` can lock down.
+/// per-user directory under `/tmp`. Either way op-cache gets a directory of
+/// its own, which `fsutil::ensure_private_dir` creates with mode 0700. One
+/// that already exists and isn't private, such as a `/tmp/op-cache-<uid>`
+/// made by another user, is refused.
 fn default_socket_path() -> PathBuf {
     socket_path_for(
         std::env::var_os("XDG_RUNTIME_DIR"),
