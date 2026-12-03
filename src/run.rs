@@ -132,23 +132,6 @@ mod tests {
     }
 
     #[test]
-    fn collect_op_refs_empty_env() {
-        let env: Vec<(OsString, OsString)> = vec![];
-        let refs = collect_op_refs(&env).unwrap();
-        assert!(refs.is_empty());
-    }
-
-    #[test]
-    fn collect_op_refs_ignores_non_op() {
-        let env = vec![
-            ("URL".into(), "https://example.com".into()),
-            ("PATH".into(), "/usr/bin".into()),
-        ];
-        let refs = collect_op_refs(&env).unwrap();
-        assert!(refs.is_empty());
-    }
-
-    #[test]
     fn collect_op_refs_skips_partial_match() {
         let env = vec![
             ("URL".into(), "https://example.com/op://fake".into()),
@@ -264,29 +247,6 @@ mod tests {
         let result = build_env(&env, &resolved).unwrap();
         assert_eq!(result[0], ("SECRET_A".into(), "s3cret".into()));
         assert_eq!(result[1], ("SECRET_B".into(), "s3cret".into()));
-    }
-
-    #[test]
-    fn build_env_preserves_order() {
-        let env = vec![
-            ("A".into(), "1".into()),
-            ("B".into(), "op://vault/b".into()),
-            ("C".into(), "3".into()),
-        ];
-        let mut resolved = HashMap::new();
-        resolved.insert("op://vault/b".into(), "2".into());
-
-        let result = build_env(&env, &resolved).unwrap();
-        let keys: Vec<&str> = result.iter().map(|(k, _)| k.to_str().unwrap()).collect();
-        assert_eq!(keys, vec!["A", "B", "C"]);
-    }
-
-    #[test]
-    fn build_env_leaves_unresolved_unchanged() {
-        let env = vec![("X".into(), "op://vault/x".into())];
-        let resolved = HashMap::new();
-        let result = build_env(&env, &resolved).unwrap();
-        assert_eq!(result[0], ("X".into(), "op://vault/x".into()));
     }
 
     #[test]

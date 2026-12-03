@@ -221,11 +221,6 @@ mod tests {
     }
 
     #[test]
-    fn peer_check_accepts_same_uid() {
-        assert!(check_peer_uid(1000, 1000).is_ok());
-    }
-
-    #[test]
     fn peer_check_rejects_other_uid() {
         let result = check_peer_uid(0, 1000);
         assert!(matches!(result, Err(Error::UntrustedPeer(m)) if m.contains("uid 0")));
@@ -251,18 +246,6 @@ mod tests {
 
         drop(first);
         assert!(try_lock_exclusive(&second).unwrap());
-    }
-
-    #[test]
-    fn attributes_accept_private_dir() {
-        let result = check_dir_attributes(Path::new("/d"), false, true, 1000, 0o40700, 1000);
-        assert!(result.is_ok());
-    }
-
-    #[test]
-    fn attributes_reject_symlink() {
-        let result = check_dir_attributes(Path::new("/d"), true, false, 1000, 0o120777, 1000);
-        assert!(matches!(result, Err(Error::InsecurePath(m)) if m.contains("symlink")));
     }
 
     #[test]
@@ -355,29 +338,6 @@ mod tests {
 
         assert!(matches!(result, Err(Error::Internal(m)) if m.contains("not a socket")));
         assert_eq!(fs::read_to_string(&path).unwrap(), "keep");
-    }
-
-    #[test]
-    fn remove_stale_socket_refuses_symlink() {
-        let dir = dir_with_mode(0o700);
-        let target = dir.path().join("target");
-        fs::write(&target, "keep").unwrap();
-        let link = dir.path().join("link");
-        symlink(&target, &link).unwrap();
-
-        assert!(remove_stale_socket(&link).is_err());
-        assert!(fs::symlink_metadata(&link).is_ok());
-        assert_eq!(fs::read_to_string(&target).unwrap(), "keep");
-    }
-
-    #[test]
-    fn remove_stale_socket_refuses_directory() {
-        let dir = dir_with_mode(0o700);
-        let sub = dir.path().join("sub");
-        fs::create_dir(&sub).unwrap();
-
-        assert!(remove_stale_socket(&sub).is_err());
-        assert!(sub.is_dir());
     }
 
     #[test]

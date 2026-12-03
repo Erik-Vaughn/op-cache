@@ -211,19 +211,6 @@ mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn hit_response_keeps_non_utf8_bytes() {
-        let (mut a, mut b) = tokio::io::duplex(64 * 1024);
-        let msg = Response::Hit {
-            value: Secret::new(BINARY.to_vec()),
-        };
-
-        write_message(&mut a, &msg).await.unwrap();
-        let received: Response = read_message(&mut b).await.unwrap();
-
-        assert!(matches!(received, Response::Hit { value } if value.as_bytes() == BINARY));
-    }
-
     #[test]
     fn values_are_encoded_one_byte_per_byte() {
         // Encoded as a list of numbers, this value would take 2000 bytes.

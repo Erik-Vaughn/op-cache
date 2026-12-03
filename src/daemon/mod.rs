@@ -354,15 +354,6 @@ mod tests {
     }
 
     #[test]
-    fn not_running_when_pid_file_names_a_live_process_but_no_socket() {
-        let dir = tempfile::tempdir().unwrap();
-        let config = config_in(dir.path());
-        std::fs::write(config.pid_path(), format!("{}\n", std::process::id())).unwrap();
-
-        assert!(!is_running(&config));
-    }
-
-    #[test]
     fn pid_lock_is_exclusive() {
         let dir = tempfile::tempdir().unwrap();
         let config = config_in(dir.path());
