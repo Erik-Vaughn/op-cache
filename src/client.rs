@@ -65,16 +65,6 @@ impl Client {
             })?
     }
 
-    /// The account to use given the `--account` flag and the value of
-    /// `OP_ACCOUNT`. Taking the value as an argument lets tests check this
-    /// without changing the process environment, which all test threads share.
-    fn resolve_account(explicit: Option<&str>, env_account: Option<OsString>) -> Option<OsString> {
-        if let Some(acct) = explicit {
-            return Some(acct.into());
-        }
-        env_account.filter(|v| !v.is_empty())
-    }
-
     /// Hash the reference and the identity for use as the cache key. Each
     /// field is written as a presence byte followed, when set, by its length
     /// and its bytes, so different combinations of fields never produce the
@@ -326,12 +316,16 @@ impl Identity {
         Self::resolve(explicit_account, |name| std::env::var_os(name))
     }
 
-    /// The identity given the `--account` flag and a lookup for environment
-    /// variables. Empty values count as unset.
+    /// The identity given the `--account` flag, which takes precedence over
+    /// `OP_ACCOUNT`, and a lookup for environment variables. Empty variables
+    /// count as unset. Taking the lookup as an argument lets tests check this
+    /// without changing the process environment, which all test threads share.
     fn resolve(explicit_account: Option<&str>, env: impl Fn(&str) -> Option<OsString>) -> Self {
         let var = |name: &str| env(name).filter(|v| !v.is_empty());
         Self {
-            account: Client::resolve_account(explicit_account, env("OP_ACCOUNT")),
+            account: explicit_account
+                .map(OsString::from)
+                .or_else(|| var("OP_ACCOUNT")),
             service_account_token: var("OP_SERVICE_ACCOUNT_TOKEN"),
             connect_host: var("OP_CONNECT_HOST"),
             connect_token: var("OP_CONNECT_TOKEN"),
@@ -535,30 +529,6 @@ mod tests {
     }
 
     #[test]
-    fn resolve_account_explicit_wins() {
-        let result = Client::resolve_account(
-            Some("explicit.1password.com"),
-            Some("env.1password.com".into()),
-        );
-        assert_eq!(
-            result.as_deref(),
-            Some(OsStr::new("explicit.1password.com"))
-        );
-    }
-
-    #[test]
-    fn resolve_account_falls_back_to_env() {
-        let result = Client::resolve_account(None, Some("env.1password.com".into()));
-        assert_eq!(result.as_deref(), Some(OsStr::new("env.1password.com")));
-    }
-
-    #[test]
-    fn resolve_account_none_when_unset() {
-        let result = Client::resolve_account(None, None);
-        assert_eq!(result, None);
-    }
-
-    #[test]
     fn plain_references_are_cacheable() {
         assert!(is_cacheable("op://vault/item/field"));
         assert!(is_cacheable("op://vault/item/section/field"));
@@ -583,12 +553,6 @@ mod tests {
         assert!(is_cacheable("op://vault/item/field?attribute=type"));
         assert!(is_cacheable("op://vault/item/field?attr=type"));
         assert!(is_cacheable("op://vault/item/field?other=attribute=otp"));
-    }
-
-    #[test]
-    fn resolve_account_ignores_empty_env() {
-        let result = Client::resolve_account(None, Some(OsString::new()));
-        assert_eq!(result, None);
     }
 
     /// What `read` returns when `op_path` is `echo`: its arguments and a
