@@ -377,56 +377,36 @@ mod tests {
     }
 
     #[test]
-    fn cache_key_different_accounts_differ() {
-        let key_a = Client::cache_key(REFERENCE, &with_account("a.1password.com"));
-        let key_b = Client::cache_key(REFERENCE, &with_account("b.1password.com"));
-        assert_ne!(key_a, key_b);
-    }
-
-    #[test]
-    fn cache_key_account_vs_none_differ() {
-        let with = Client::cache_key(REFERENCE, &with_account("my.1password.com"));
-        let without = Client::cache_key(REFERENCE, &Identity::default());
-        assert_ne!(with, without);
-    }
-
-    #[test]
-    fn cache_key_different_service_account_tokens_differ() {
-        let token = |value: &str| Identity {
-            service_account_token: Some(value.into()),
-            ..Default::default()
-        };
-        let key_a = Client::cache_key(REFERENCE, &token("token-a"));
-        let key_b = Client::cache_key(REFERENCE, &token("token-b"));
-        assert_ne!(key_a, key_b);
-    }
-
-    #[test]
-    fn cache_key_each_identity_field_changes_key() {
-        let set = || Some(OsString::from("x"));
-        let identities = [
-            Identity::default(),
-            Identity {
-                account: set(),
-                ..Default::default()
-            },
-            Identity {
-                service_account_token: set(),
-                ..Default::default()
-            },
-            Identity {
-                connect_host: set(),
-                ..Default::default()
-            },
-            Identity {
-                connect_token: set(),
-                ..Default::default()
-            },
-            Identity {
-                config_dir: set(),
-                ..Default::default()
-            },
-        ];
+    fn cache_key_each_identity_field_and_value_changes_key() {
+        // Each field is set alone to each of two values, so this checks both
+        // that a set field differs from an unset one and that different
+        // values differ.
+        let mut identities = vec![Identity::default()];
+        for value in ["x", "y"] {
+            let set = || Some(OsString::from(value));
+            identities.extend([
+                Identity {
+                    account: set(),
+                    ..Default::default()
+                },
+                Identity {
+                    service_account_token: set(),
+                    ..Default::default()
+                },
+                Identity {
+                    connect_host: set(),
+                    ..Default::default()
+                },
+                Identity {
+                    connect_token: set(),
+                    ..Default::default()
+                },
+                Identity {
+                    config_dir: set(),
+                    ..Default::default()
+                },
+            ]);
+        }
         let keys: HashSet<String> = identities
             .iter()
             .map(|identity| Client::cache_key(REFERENCE, identity))
@@ -571,6 +551,22 @@ mod tests {
         Client::new(config)
     }
 
+    /// Serve `client`'s socket with a fake daemon that reads each request and
+    /// sends back `answer(request)`, or closes the connection when that is
+    /// `None`.
+    fn fake_daemon(client: &Client, answer: impl Fn(Request) -> Option<Response> + Send + 'static) {
+        let listener = tokio::net::UnixListener::bind(&client.config.socket_path).unwrap();
+        tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                if let Ok(request) = read_message::<_, Request>(&mut stream).await {
+                    if let Some(response) = answer(request) {
+                        let _ = write_message(&mut stream, &response).await;
+                    }
+                }
+            }
+        });
+    }
+
     #[tokio::test]
     async fn read_falls_back_when_daemon_unreachable() {
         let dir = tempfile::tempdir().unwrap();
@@ -627,17 +623,10 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         // `op` fails if it runs, so a value can only have come from the cache.
         let client = test_client(&dir, "false");
-        let listener = tokio::net::UnixListener::bind(&client.config.socket_path).unwrap();
-        tokio::spawn(async move {
-            while let Ok((mut stream, _)) = listener.accept().await {
-                let Ok(_request) = read_message::<_, Request>(&mut stream).await else {
-                    continue;
-                };
-                let hit = Response::Hit {
-                    value: Secret::new(b"cached".to_vec()),
-                };
-                write_message(&mut stream, &hit).await.unwrap();
-            }
+        fake_daemon(&client, |_| {
+            Some(Response::Hit {
+                value: Secret::new(b"cached".to_vec()),
+            })
         });
 
         let value = client
@@ -680,13 +669,8 @@ mod tests {
     async fn ping_succeeds_when_the_daemon_answers() {
         let dir = tempfile::tempdir().unwrap();
         let client = test_client(&dir, "false");
-        let listener = tokio::net::UnixListener::bind(&client.config.socket_path).unwrap();
-        tokio::spawn(async move {
-            while let Ok((mut stream, _)) = listener.accept().await {
-                if let Ok(Request::Ping) = read_message::<_, Request>(&mut stream).await {
-                    let _ = write_message(&mut stream, &Response::Pong).await;
-                }
-            }
+        fake_daemon(&client, |request| {
+            matches!(request, Request::Ping).then_some(Response::Pong)
         });
 
         client.ping().await.unwrap();
@@ -696,16 +680,10 @@ mod tests {
     async fn unexpected_response_is_named_without_its_value() {
         let dir = tempfile::tempdir().unwrap();
         let client = test_client(&dir, "false");
-        let listener = tokio::net::UnixListener::bind(&client.config.socket_path).unwrap();
-        tokio::spawn(async move {
-            while let Ok((mut stream, _)) = listener.accept().await {
-                if read_message::<_, Request>(&mut stream).await.is_ok() {
-                    let hit = Response::Hit {
-                        value: Secret::new(b"hunter2-secret".to_vec()),
-                    };
-                    let _ = write_message(&mut stream, &hit).await;
-                }
-            }
+        fake_daemon(&client, |_| {
+            Some(Response::Hit {
+                value: Secret::new(b"hunter2-secret".to_vec()),
+            })
         });
 
         let result = client.stats().await;
@@ -742,13 +720,8 @@ mod tests {
     async fn daemon_closing_without_reply_is_a_request_failure() {
         let dir = tempfile::tempdir().unwrap();
         let client = test_client(&dir, "false");
-        let listener = tokio::net::UnixListener::bind(&client.config.socket_path).unwrap();
-        tokio::spawn(async move {
-            while let Ok((mut stream, _)) = listener.accept().await {
-                // Read the request, then close the connection without answering.
-                let _ = read_message::<_, Request>(&mut stream).await;
-            }
-        });
+        // Read the request, then close the connection without answering.
+        fake_daemon(&client, |_| None);
 
         let result = client.send_request(Request::Ping).await;
 
