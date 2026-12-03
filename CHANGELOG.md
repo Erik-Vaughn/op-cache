@@ -20,7 +20,7 @@ Run `op-cache stop` before upgrading. The default socket has moved from `/tmp/op
 - References with `?attribute=otp` (or the short form `?attr=otp`) are never cached.
 - `op read` is called with `--no-newline` and its output is no longer trimmed, so multi-line secrets keep their exact bytes.
 - A running daemon is detected by connecting to its socket instead of checking the pid, so a stale or recycled pid no longer blocks a restart.
-- `read` and `run` no longer fail when the cache daemon can't be started or reached, doesn't answer within 2 seconds, or its socket directory isn't safe to use (for example, `/tmp/op-cache-<uid>` created by another user). They print a warning once per command and run `op read` directly. If a daemon is running but can't be used, `status`, `stats`, `clear`, and `stop` report the error.
+- `read` and `run` no longer fail when the cache daemon can't be started or reached, doesn't answer within 2 seconds, or its socket directory isn't safe to use (for example, `/tmp/op-cache-<uid>` created by another user). They print a warning once per command and run `op read` directly. `status`, `stats`, `clear`, and `stop` report the error if the socket directory isn't safe to use or a running daemon can't be used.
 - Requests to the daemon time out after 2 seconds instead of waiting indefinitely.
 - Errors after the client has connected to the daemon are reported as `daemon request failed` instead of `failed to connect to daemon`.
 - When the cache reaches `max_entries`, the entry closest to expiring is evicted, so a new secret is always cached. Before, a new secret could be turned away while older ones were kept.

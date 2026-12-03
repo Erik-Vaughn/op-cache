@@ -41,15 +41,21 @@ pub(crate) fn runtime() -> std::io::Result<tokio::runtime::Runtime> {
         .build()
 }
 
-/// Run `f` with a client if a daemon is running; otherwise print "daemon not
-/// running". These commands never start a daemon.
-fn with_running_daemon(config: Config, f: impl AsyncFnOnce(&Client) -> Result<()>) -> Result<()> {
-    if !daemon::is_running(&config) {
-        println!("daemon not running");
-        return Ok(());
-    }
+/// Run `f` with a client. If no daemon is listening, print "daemon not
+/// running" instead; these commands never start a daemon.
+fn with_running_daemon(
+    config: Config,
+    f: impl AsyncFnOnce(&Client) -> Result<(), error::Error>,
+) -> Result<()> {
     let client = Client::new(config);
-    runtime()?.block_on(f(&client))
+    match runtime()?.block_on(f(&client)) {
+        // Nothing is listening on the socket, or its directory doesn't exist.
+        Err(error::Error::ConnectionFailed(_)) => {
+            println!("daemon not running");
+            Ok(())
+        }
+        result => Ok(result?),
+    }
 }
 
 fn cmd_read(config: Config, reference: &str, account: Option<&str>) -> Result<()> {

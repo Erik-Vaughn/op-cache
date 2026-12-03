@@ -187,16 +187,22 @@ impl Client {
         self.execute_op_read(reference, account).await
     }
 
-    /// Start the daemon if needed and look `key` up in the cache.
+    /// Look `key` up in the cache, starting the daemon if none is listening.
     async fn cache_get(&self, key: &str) -> Result<Option<Vec<u8>>, Error> {
-        ensure_daemon_running(&self.config)?;
+        let get = || Request::Get {
+            key: key.to_string(),
+        };
+        // A running daemon is asked directly. One is started only if nothing
+        // is listening or the socket directory doesn't exist yet.
+        let response = match self.send_request(get()).await {
+            Err(Error::ConnectionFailed(_)) => {
+                ensure_daemon_running(&self.config)?;
+                self.send_request(get()).await?
+            }
+            result => result?,
+        };
 
-        match self
-            .send_request(Request::Get {
-                key: key.to_string(),
-            })
-            .await?
-        {
+        match response {
             Response::Hit { value } => Ok(Some(value.to_vec())),
             Response::Miss => Ok(None),
             other => Err(unexpected(other)),
@@ -637,10 +643,9 @@ mod tests {
                 .unwrap();
             assert_eq!(value, ECHOED);
         }
-        // The first read connected twice, once to check that the daemon is
-        // running and once to send the request. The second read went
+        // The first read connected once and timed out. The second read went
         // straight to `op`.
-        assert_eq!(connections.load(Ordering::SeqCst), 2);
+        assert_eq!(connections.load(Ordering::SeqCst), 1);
     }
 
     #[tokio::test]
@@ -662,8 +667,6 @@ mod tests {
         let listener = tokio::net::UnixListener::bind(&client.config.socket_path).unwrap();
         tokio::spawn(async move {
             while let Ok((mut stream, _)) = listener.accept().await {
-                // The check that the daemon is running connects and closes
-                // without sending a request.
                 let Ok(_request) = read_message::<_, Request>(&mut stream).await else {
                     continue;
                 };

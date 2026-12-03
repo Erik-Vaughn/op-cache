@@ -76,13 +76,11 @@ fn spawn_daemon() -> Result<(), Error> {
 fn wait_for_daemon(config: &Config) -> Result<(), Error> {
     let start = Instant::now();
 
+    // The request that follows checks the peer before sending anything, so a
+    // socket another user listens on still fails closed.
     while start.elapsed() < SPAWN_TIMEOUT {
-        if config.socket_path.exists() {
-            if let Ok(stream) = std::os::unix::net::UnixStream::connect(&config.socket_path) {
-                // Don't keep polling a socket that someone else owns.
-                fsutil::verify_peer(&stream)?;
-                return Ok(());
-            }
+        if daemon::is_running(config) {
+            return Ok(());
         }
         std::thread::sleep(POLL_INTERVAL);
     }
