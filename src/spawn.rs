@@ -58,8 +58,8 @@ fn spawn_daemon() -> Result<(), Error> {
     Ok(())
 }
 
-/// Whether `name` is one of the variables `op` reads its settings and
-/// tokens from, which all start with `OP_`.
+/// Whether `name` starts with `OP_`, the prefix of every variable `op` reads
+/// its settings and tokens from.
 fn is_op_var(name: &OsStr) -> bool {
     name.as_bytes().starts_with(b"OP_")
 }

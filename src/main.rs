@@ -34,7 +34,7 @@ fn main() -> Result<()> {
     }
 }
 
-/// The single-threaded runtime that every command, and the daemon, runs on.
+/// The single-threaded runtime that the daemon and the client run on.
 pub(crate) fn runtime() -> std::io::Result<tokio::runtime::Runtime> {
     tokio::runtime::Builder::new_current_thread()
         .enable_all()

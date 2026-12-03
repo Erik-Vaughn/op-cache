@@ -277,8 +277,8 @@ fn unexpected(response: Response) -> Error {
 }
 
 /// Whether a reference's value may be served from the cache. One-time
-/// passwords (`?attribute=otp`, or the short form `?attr=otp`) change every
-/// few seconds.
+/// passwords (`?attribute=otp`, or the short form `?attr=otp`) usually
+/// change every 30 seconds.
 fn is_cacheable(reference: &str) -> bool {
     let Some((_, query)) = reference.split_once('?') else {
         return true;

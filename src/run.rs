@@ -11,9 +11,10 @@ use crate::client::Client;
 
 const MAX_CONCURRENT_READS: usize = 8;
 
-/// Returns unique op:// references found in env var values. A value that
-/// starts with `op://` but isn't valid UTF-8 is an error: it can't be passed
-/// to `op`, and running the command without it would hide the problem.
+/// Returns the unique env var values that start with `op://`, which are
+/// secret references. A value that starts with `op://` but isn't valid UTF-8
+/// is an error: `Client::read` takes a `&str`, and running the command
+/// without the secret would hide the problem.
 pub fn collect_op_refs(env: &[(OsString, OsString)]) -> Result<Vec<&str>> {
     let mut seen = HashSet::new();
     let mut refs = Vec::new();
