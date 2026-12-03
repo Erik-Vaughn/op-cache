@@ -64,6 +64,12 @@ fn default_op_timeout_seconds() -> u64 {
     30
 }
 
+/// The longest path a Unix socket can be bound to: the size of
+/// `sockaddr_un.sun_path`, less its terminating NUL. 107 bytes on Linux.
+const MAX_SOCKET_PATH_LEN: usize = std::mem::size_of::<libc::sockaddr_un>()
+    - std::mem::offset_of!(libc::sockaddr_un, sun_path)
+    - 1;
+
 /// The config file inside the user's config directory, or `None` if no home
 /// directory could be found. There's then no place of the user's own to read
 /// a config from, and a relative path would read one from whatever directory
@@ -88,21 +94,35 @@ impl Default for Config {
 impl Config {
     /// Load the config file, or use the defaults if there is none.
     pub fn load() -> Result<Self> {
-        match config_file_in(directories::ProjectDirs::from("", "", "op-cache")) {
-            Some(path) if path.exists() => {
-                let fail = |e: &dyn std::fmt::Display| {
-                    anyhow::anyhow!("failed to load {}: {}", path.display(), e)
-                };
-                let contents = std::fs::read_to_string(&path).map_err(|e| fail(&e))?;
-                Self::parse(&contents).map_err(|e| fail(&e))
-            }
-            _ => Ok(Config::default()),
-        }
+        Self::load_from(config_file_in(directories::ProjectDirs::from(
+            "", "", "op-cache",
+        )))
+    }
+
+    /// Load the config file at `path`, or use the defaults if there is no
+    /// path or no file there. Any other error reading it, such as a directory
+    /// that can't be read, is reported, so a config isn't silently skipped.
+    fn load_from(path: Option<PathBuf>) -> Result<Self> {
+        let Some(path) = path else {
+            return Ok(Config::default());
+        };
+        let fail =
+            |e: &dyn std::fmt::Display| anyhow::anyhow!("failed to load {}: {}", path.display(), e);
+        let contents = match std::fs::read_to_string(&path) {
+            Ok(contents) => contents,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Config::default()),
+            Err(e) => return Err(fail(&e)),
+        };
+        Self::parse(&contents).map_err(|e| fail(&e))
     }
 
     /// Parse and check the contents of a config file.
     fn parse(contents: &str) -> Result<Self> {
-        let config: Config = serde_saphyr::from_str(contents)?;
+        // serde-saphyr's snippet of the file labels it `<input>` and repeats
+        // the message, which already names the line and column.
+        let mut options = serde_saphyr::Options::default();
+        options.with_snippet = false;
+        let config: Config = serde_saphyr::from_str_with_options(contents, options)?;
 
         // The background daemon runs from `/`, so a relative path would name
         // a different file there than in the client.
@@ -111,6 +131,23 @@ impl Config {
                 "socket_path must be an absolute path, not {:?}",
                 config.socket_path
             );
+        }
+
+        // A longer path can't be bound or connected to, so a daemon could
+        // never start.
+        let len = config.socket_path.as_os_str().len();
+        if len > MAX_SOCKET_PATH_LEN {
+            anyhow::bail!(
+                "socket_path must be at most {} bytes long, not {}: {:?}",
+                MAX_SOCKET_PATH_LEN,
+                len,
+                config.socket_path
+            );
+        }
+
+        // `op` gets this long to answer, so 0 would fail every read.
+        if config.op_timeout_seconds == 0 {
+            anyhow::bail!("op_timeout_seconds must be at least 1");
         }
 
         Ok(config)
@@ -206,11 +243,51 @@ mod tests {
     fn unknown_key_is_an_error() {
         let err = Config::parse("ttl_second: 60\n").unwrap_err();
         assert!(err.to_string().contains("ttl_second"), "{err}");
+        assert!(!err.to_string().contains('\n'), "{err}");
     }
 
     #[test]
     fn no_home_directory_means_no_config_file() {
         assert_eq!(config_file_in(None), None);
+    }
+
+    #[test]
+    fn missing_config_file_means_defaults() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = Config::load_from(Some(dir.path().join("config.yaml"))).unwrap();
+        assert_eq!(config.socket_path, Config::default().socket_path);
+        assert_eq!(config.ttl_seconds, default_ttl_seconds());
+    }
+
+    #[test]
+    fn config_file_that_cannot_be_checked_is_an_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("file");
+        std::fs::write(&file, "").unwrap();
+        let err = Config::load_from(Some(file.join("config.yaml"))).unwrap_err();
+        assert!(err.to_string().contains("failed to load"), "{err}");
+    }
+
+    #[test]
+    fn zero_op_timeout_is_rejected() {
+        let err = Config::parse("op_timeout_seconds: 0\n").unwrap_err();
+        assert!(err.to_string().contains("at least 1"), "{err}");
+        assert!(Config::parse("op_timeout_seconds: 1\n").is_ok());
+    }
+
+    #[test]
+    fn socket_path_length_is_checked() {
+        use std::os::unix::net::SocketAddr;
+
+        let longest = format!("/{}", "a".repeat(MAX_SOCKET_PATH_LEN - 1));
+        let too_long = format!("{}a", longest);
+        // The limit is the one bind() and connect() apply.
+        assert!(SocketAddr::from_pathname(&longest).is_ok());
+        assert!(SocketAddr::from_pathname(&too_long).is_err());
+
+        assert!(Config::parse(&format!("socket_path: {}\n", longest)).is_ok());
+        let err = Config::parse(&format!("socket_path: {}\n", too_long)).unwrap_err();
+        assert!(err.to_string().contains("must be at most"), "{err}");
     }
 
     #[test]

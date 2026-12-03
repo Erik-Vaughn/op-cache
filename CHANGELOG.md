@@ -25,7 +25,8 @@ Run `op-cache stop` before upgrading. The default socket has moved from `/tmp/op
 - Errors after the client has connected to the daemon are reported as `daemon request failed` instead of `failed to connect to daemon`.
 - When the cache reaches `max_entries`, the entry closest to expiring is evicted, so a new secret is always cached. Before, a new secret could be turned away while older ones were kept.
 - A relative `socket_path` is rejected when the config is loaded. The background daemon runs from `/`, so it couldn't use one.
-- Errors reading or parsing the config file name the file.
+- A `socket_path` longer than a socket allows (107 bytes on Linux) and `op_timeout_seconds: 0` are rejected when the config is loaded. Before, the first made every command wait 5 seconds for a daemon that couldn't start, and the second made every `op read` time out.
+- Errors reading or parsing the config file name the file and fit on one line. A config file whose directory can't be read is reported instead of being treated as missing.
 - The config file is parsed with `serde-saphyr` instead of the deprecated `serde_yaml`.
 - Requires Rust 1.89 or later.
 - An unknown key in the config file is an error instead of being ignored, so a misspelled setting is reported instead of silently left at its default.
