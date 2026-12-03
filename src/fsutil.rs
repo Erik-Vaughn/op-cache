@@ -1,5 +1,7 @@
-//! Filesystem helpers that keep the daemon's socket, pid, and log files
-//! private to the current user.
+//! Helpers for the daemon's files and socket: keeping the socket directory
+//! and the pid and log files private to the current user, removing a
+//! leftover socket, locking the pid file, and checking that the process on
+//! the other end of a socket is the same user.
 
 use std::fs::{self, DirBuilder, File, OpenOptions, Permissions};
 use std::io;

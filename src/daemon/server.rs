@@ -133,7 +133,7 @@ impl Server {
         // Drop cached secrets explicitly rather than relying on teardown order.
         self.cache.clear();
 
-        // Cleanup socket
+        // Remove the socket and pid file.
         let _ = std::fs::remove_file(&self.config.socket_path);
         let _ = std::fs::remove_file(self.config.pid_path());
 
