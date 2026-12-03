@@ -25,7 +25,7 @@ fn main() -> Result<()> {
     match cli.command {
         Command::Read { reference, account } => cmd_read(config, &reference, account.as_deref()),
         Command::Run { account, command } => cmd_run(config, command, account.as_deref()),
-        Command::Status => cmd_status(&config),
+        Command::Status => cmd_status(config),
         Command::Stats => cmd_stats(config),
         Command::Clear => cmd_clear(config),
         Command::Stop => cmd_stop(config),
@@ -72,17 +72,26 @@ fn cmd_run(config: Config, command: Vec<OsString>, account: Option<&str>) -> Res
     run::exec_command(&command[0], &command[1..], &env)
 }
 
-fn cmd_status(config: &Config) -> Result<()> {
-    if daemon::is_running(config) {
-        if let Some(pid) = daemon::get_pid(config) {
-            println!("daemon running (pid {})", pid);
-        } else {
-            println!("daemon running");
-        }
-    } else {
+fn cmd_status(config: Config) -> Result<()> {
+    if !daemon::is_running(&config) {
         println!("daemon not running");
+        return Ok(());
     }
-    Ok(())
+
+    let pid = daemon::get_pid(&config);
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+
+    rt.block_on(async {
+        let client = Client::new(config);
+        client.ping().await?;
+        match pid {
+            Some(pid) => println!("daemon running (pid {})", pid),
+            None => println!("daemon running"),
+        }
+        Ok(())
+    })
 }
 
 fn cmd_stats(config: Config) -> Result<()> {

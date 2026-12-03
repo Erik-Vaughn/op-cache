@@ -240,6 +240,17 @@ impl Client {
         }
     }
 
+    /// Check that the daemon answers. This goes through the same checks as
+    /// every other request: a private socket directory, a peer that is this
+    /// user, and the request timeout.
+    pub async fn ping(&self) -> Result<(), Error> {
+        let response = self.send_request(Request::Ping).await?;
+        match response {
+            Response::Pong => Ok(()),
+            _ => Err(Error::Protocol("unexpected response".to_string())),
+        }
+    }
+
     /// Get cache statistics
     pub async fn stats(&self) -> Result<CacheStats, Error> {
         let response = self.send_request(Request::GetStats).await?;
@@ -686,6 +697,32 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(value, ECHOED);
+    }
+
+    #[tokio::test]
+    async fn ping_refuses_an_insecure_socket_dir() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o777)).unwrap();
+        let client = test_client(&dir, "false");
+        assert!(matches!(client.ping().await, Err(Error::InsecurePath(_))));
+    }
+
+    #[tokio::test]
+    async fn ping_succeeds_when_the_daemon_answers() {
+        let dir = tempfile::tempdir().unwrap();
+        let client = test_client(&dir, "false");
+        let listener = tokio::net::UnixListener::bind(&client.config.socket_path).unwrap();
+        tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                if let Ok(Request::Ping) = read_message::<_, Request>(&mut stream).await {
+                    let _ = write_message(&mut stream, &Response::Pong).await;
+                }
+            }
+        });
+
+        client.ping().await.unwrap();
     }
 
     #[tokio::test]

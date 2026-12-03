@@ -1,5 +1,6 @@
 use std::ffi::OsString;
 
+use clap::builder::NonEmptyStringValueParser;
 use clap::{Parser, Subcommand};
 
 #[derive(Parser)]
@@ -19,7 +20,7 @@ pub enum Command {
         reference: String,
 
         /// 1Password account to use (e.g., my.1password.com)
-        #[arg(long)]
+        #[arg(long, value_parser = NonEmptyStringValueParser::new())]
         account: Option<String>,
     },
 
@@ -39,7 +40,7 @@ pub enum Command {
     #[command(trailing_var_arg = true)]
     Run {
         /// 1Password account to use (e.g., my.1password.com)
-        #[arg(long)]
+        #[arg(long, value_parser = NonEmptyStringValueParser::new())]
         account: Option<String>,
 
         /// Command and arguments to execute
@@ -80,5 +81,12 @@ mod tests {
             }
             _ => panic!("parsed as a different subcommand"),
         }
+    }
+
+    #[test]
+    fn empty_account_is_rejected() {
+        assert!(Cli::try_parse_from(["op-cache", "read", "--account", "", "op://v/i/f"]).is_err());
+        assert!(Cli::try_parse_from(["op-cache", "run", "--account", "", "--", "true"]).is_err());
+        assert!(Cli::try_parse_from(["op-cache", "read", "--account", "a", "op://v/i/f"]).is_ok());
     }
 }
