@@ -89,13 +89,7 @@ fn wait_for(pid: libc::pid_t) -> Result<ExitStatus, Error> {
 pub fn run_foreground(config: Config) -> Result<(), Error> {
     fsutil::ensure_private_dir(config.socket_dir())?;
 
-    // Log to stderr, like the background daemon.
-    tracing_subscriber::fmt()
-        .with_writer(std::io::stderr)
-        .with_env_filter(
-            EnvFilter::from_default_env().add_directive("op_cache=debug".parse().unwrap()),
-        )
-        .init();
+    init_logging(tracing::Level::DEBUG, true);
 
     let _pid_lock = lock_pid_file(&config)?;
     run_daemon_inner(config)
@@ -110,13 +104,7 @@ fn run_daemon(config: Config) -> Result<(), Error> {
         .map_err(|e| Error::Internal(format!("failed to redirect output to the log: {}", e)))?;
 
     // The log is a file, so it gets no terminal color codes.
-    tracing_subscriber::fmt()
-        .with_writer(std::io::stderr)
-        .with_ansi(false)
-        .with_env_filter(
-            EnvFilter::from_default_env().add_directive("op_cache=info".parse().unwrap()),
-        )
-        .init();
+    init_logging(tracing::Level::INFO, false);
 
     // Only the daemon that wins the lock clears the previous run's log; one
     // that loses appends its error to the running daemon's log instead.
@@ -125,6 +113,21 @@ fn run_daemon(config: Config) -> Result<(), Error> {
         .map_err(|e| Error::Internal(format!("failed to truncate log file: {}", e)))?;
 
     run_daemon_inner(config)
+}
+
+/// Log to stderr: op-cache's own events at `level` and above, plus whatever
+/// `RUST_LOG` adds. With `colors` false there are no terminal color codes;
+/// otherwise tracing-subscriber's default applies, which honors `NO_COLOR`.
+fn init_logging(level: tracing::Level, colors: bool) {
+    let filter =
+        EnvFilter::from_default_env().add_directive(format!("op_cache={}", level).parse().unwrap());
+    let mut builder = tracing_subscriber::fmt()
+        .with_writer(std::io::stderr)
+        .with_env_filter(filter);
+    if !colors {
+        builder = builder.with_ansi(false);
+    }
+    builder.init();
 }
 
 /// Point stdin at /dev/null and stdout and stderr at `log`. The daemon then

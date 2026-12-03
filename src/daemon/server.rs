@@ -162,8 +162,8 @@ async fn handle_connection(
 
                 debug!("received request: {:?}", request);
 
-                let response = handle_request(&request, &cache);
                 let is_shutdown = matches!(request, Request::Shutdown);
+                let response = handle_request(request, &cache);
 
                 write_message(&mut stream, &response).await?;
 
@@ -182,17 +182,17 @@ async fn handle_connection(
     }
 }
 
-fn handle_request(request: &Request, cache: &Cache) -> Response {
+fn handle_request(request: Request, cache: &Cache) -> Response {
     match request {
         Request::Get { key } => {
-            if let Some(value) = cache.get(key) {
+            if let Some(value) = cache.get(&key) {
                 Response::Hit { value }
             } else {
                 Response::Miss
             }
         }
         Request::Set { key, value } => {
-            cache.insert(key, value.clone());
+            cache.insert(&key, value);
             Response::Stored
         }
         Request::Ping => Response::Pong,
