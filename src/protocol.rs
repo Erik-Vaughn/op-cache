@@ -1,3 +1,5 @@
+use std::os::fd::AsRawFd;
+
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -68,4 +70,57 @@ where
 
     rmp_serde::from_slice(&payload)
         .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))
+}
+
+/// UID of the process on the other end of a connected Unix socket, as
+/// reported by the kernel.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+pub fn peer_uid(socket: &impl AsRawFd) -> std::io::Result<u32> {
+    let mut creds = libc::ucred {
+        pid: 0,
+        uid: 0,
+        gid: 0,
+    };
+    let mut len = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
+    let rc = unsafe {
+        libc::getsockopt(
+            socket.as_raw_fd(),
+            libc::SOL_SOCKET,
+            libc::SO_PEERCRED,
+            &mut creds as *mut _ as *mut libc::c_void,
+            &mut len,
+        )
+    };
+
+    if rc == 0 {
+        Ok(creds.uid)
+    } else {
+        Err(std::io::Error::last_os_error())
+    }
+}
+
+/// UID of the process on the other end of a connected Unix socket, as
+/// reported by the kernel.
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
+pub fn peer_uid(socket: &impl AsRawFd) -> std::io::Result<u32> {
+    let mut uid: libc::uid_t = 0;
+    let mut gid: libc::gid_t = 0;
+    let rc = unsafe { libc::getpeereid(socket.as_raw_fd(), &mut uid, &mut gid) };
+
+    if rc == 0 {
+        Ok(uid)
+    } else {
+        Err(std::io::Error::last_os_error())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn peer_uid_reports_current_user() {
+        let (socket, _peer) = std::os::unix::net::UnixStream::pair().unwrap();
+        assert_eq!(peer_uid(&socket).unwrap(), unsafe { libc::geteuid() });
+    }
 }

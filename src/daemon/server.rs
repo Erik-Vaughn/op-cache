@@ -1,4 +1,3 @@
-use std::os::fd::AsRawFd;
 use std::os::unix::fs::{FileTypeExt, PermissionsExt};
 use std::sync::Arc;
 use tokio::net::{UnixListener, UnixStream};
@@ -7,7 +6,7 @@ use tracing::{debug, error, info, warn};
 
 use crate::config::Config;
 use crate::error::Error;
-use crate::protocol::{read_message, write_message, Request, Response};
+use crate::protocol::{peer_uid, read_message, write_message, Request, Response};
 
 use super::cache::Cache;
 
@@ -62,7 +61,7 @@ impl Server {
                     match result {
                         Ok((stream, _addr)) => {
                             let expected_uid = unsafe { libc::geteuid() };
-                            let peer_uid = match get_peer_uid(&stream) {
+                            let peer_uid = match peer_uid(&stream) {
                                 Ok(uid) => uid,
                                 Err(e) => {
                                     debug!("failed to read peer credentials: {}", e);
@@ -140,30 +139,6 @@ fn remove_stale_socket(path: &std::path::Path) -> Result<(), Error> {
             "failed to inspect socket path {:?}: {}",
             path, e
         ))),
-    }
-}
-
-fn get_peer_uid(stream: &UnixStream) -> std::io::Result<u32> {
-    let mut creds = libc::ucred {
-        pid: 0,
-        uid: 0,
-        gid: 0,
-    };
-    let mut len = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
-    let rc = unsafe {
-        libc::getsockopt(
-            stream.as_raw_fd(),
-            libc::SOL_SOCKET,
-            libc::SO_PEERCRED,
-            &mut creds as *mut _ as *mut libc::c_void,
-            &mut len,
-        )
-    };
-
-    if rc == 0 {
-        Ok(creds.uid)
-    } else {
-        Err(std::io::Error::last_os_error())
     }
 }
 
