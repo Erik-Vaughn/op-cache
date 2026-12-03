@@ -19,11 +19,14 @@ use self::server::Server;
 /// Start the daemon in the background with the traditional double fork: the
 /// first child starts a new session, and its own child, which isn't a session
 /// leader and so can never gain a controlling terminal, becomes the daemon.
-/// That is safe because the daemon is just a cache server - it doesn't need
-/// D-Bus or any session resources. This process waits for the first child,
-/// so it exits with an error if any step before the daemon exists fails.
+/// The daemon never runs `op` and reads no input, so it needs no terminal.
+/// This process waits for the first child, so it exits with an error if any
+/// step before the daemon exists fails.
 pub fn daemonize(config: Config) -> Result<(), Error> {
-    // Validate before forking so a failure reaches the terminal.
+    // The socket, log, and pid file go in this directory, so create it if
+    // it's missing and refuse it if it isn't private. A failure makes this
+    // process exit with an error, so a client that started it reports that at
+    // once instead of after SPAWN_TIMEOUT.
     fsutil::ensure_private_dir(config.socket_dir())?;
 
     // stdin, stdout, and stderr stay open across both forks, so an error
