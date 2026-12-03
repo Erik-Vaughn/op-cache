@@ -191,16 +191,15 @@ impl Client {
     async fn cache_get(&self, key: &str) -> Result<Option<Vec<u8>>, Error> {
         ensure_daemon_running(&self.config)?;
 
-        let response = self
+        match self
             .send_request(Request::Get {
                 key: key.to_string(),
             })
-            .await?;
-
-        match response {
+            .await?
+        {
             Response::Hit { value } => Ok(Some(value.to_vec())),
             Response::Miss => Ok(None),
-            _ => Err(Error::Protocol("unexpected response".to_string())),
+            other => Err(unexpected(other)),
         }
     }
 
@@ -244,39 +243,41 @@ impl Client {
     /// every other request: a private socket directory, a peer that is this
     /// user, and the request timeout.
     pub async fn ping(&self) -> Result<(), Error> {
-        let response = self.send_request(Request::Ping).await?;
-        match response {
+        match self.send_request(Request::Ping).await? {
             Response::Pong => Ok(()),
-            _ => Err(Error::Protocol("unexpected response".to_string())),
+            other => Err(unexpected(other)),
         }
     }
 
     /// Get cache statistics
     pub async fn stats(&self) -> Result<CacheStats, Error> {
-        let response = self.send_request(Request::GetStats).await?;
-        match response {
+        match self.send_request(Request::GetStats).await? {
             Response::Stats(stats) => Ok(stats),
-            _ => Err(Error::Protocol("unexpected response".to_string())),
+            other => Err(unexpected(other)),
         }
     }
 
     /// Clear the cache
     pub async fn clear(&self) -> Result<(), Error> {
-        let response = self.send_request(Request::ClearCache).await?;
-        match response {
+        match self.send_request(Request::ClearCache).await? {
             Response::CacheCleared => Ok(()),
-            _ => Err(Error::Protocol("unexpected response".to_string())),
+            other => Err(unexpected(other)),
         }
     }
 
     /// Stop the daemon
     pub async fn stop(&self) -> Result<(), Error> {
-        let response = self.send_request(Request::Shutdown).await?;
-        match response {
+        match self.send_request(Request::Shutdown).await? {
             Response::ShuttingDown => Ok(()),
-            _ => Err(Error::Protocol("unexpected response".to_string())),
+            other => Err(unexpected(other)),
         }
     }
+}
+
+/// The error for a response that doesn't answer the request. Its Debug form
+/// names the response but never a secret value.
+fn unexpected(response: Response) -> Error {
+    Error::Protocol(format!("unexpected response: {:?}", response))
 }
 
 /// Whether a reference's value may be served from the cache. One-time
@@ -723,6 +724,30 @@ mod tests {
         });
 
         client.ping().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn unexpected_response_is_named_without_its_value() {
+        let dir = tempfile::tempdir().unwrap();
+        let client = test_client(&dir, "false");
+        let listener = tokio::net::UnixListener::bind(&client.config.socket_path).unwrap();
+        tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                if read_message::<_, Request>(&mut stream).await.is_ok() {
+                    let hit = Response::Hit {
+                        value: Zeroizing::new(b"hunter2-secret".to_vec()),
+                    };
+                    let _ = write_message(&mut stream, &hit).await;
+                }
+            }
+        });
+
+        let result = client.stats().await;
+        assert!(
+            matches!(&result, Err(Error::Protocol(m)) if m.contains("Hit") && !m.contains("hunter2")),
+            "{:?}",
+            result
+        );
     }
 
     #[tokio::test]
