@@ -179,6 +179,62 @@ mod tests {
         assert!(err.to_string().contains("SECRET"), "{}", err);
     }
 
+    /// A client with no daemon in reach, so every read runs `op_path`.
+    fn client_without_daemon(dir: &tempfile::TempDir, op_path: &str) -> Client {
+        Client::new(crate::config::Config {
+            socket_path: dir.path().join("op-cache.sock"),
+            op_path: op_path.to_string(),
+            ..crate::config::Config::default()
+        })
+    }
+
+    #[tokio::test]
+    async fn resolve_refs_reads_each_reference() {
+        let dir = tempfile::tempdir().unwrap();
+        let client = client_without_daemon(&dir, "echo");
+        let refs = ["op://vault/item/a", "op://vault/item/b"];
+
+        let resolved = resolve_refs(&client, &refs, None).await.unwrap();
+
+        assert_eq!(resolved.len(), refs.len());
+        for reference in refs {
+            // `echo` prints its arguments, so each value names its reference.
+            let expected = format!("read --no-newline {}", reference);
+            assert!(
+                resolved[reference].starts_with(expected.as_bytes()),
+                "{}: {:?}",
+                reference,
+                String::from_utf8_lossy(&resolved[reference])
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn resolve_refs_reports_every_failure() {
+        let dir = tempfile::tempdir().unwrap();
+        let client = client_without_daemon(&dir, "false");
+        let refs = ["op://vault/item/a", "op://vault/item/b"];
+
+        let err = resolve_refs(&client, &refs, None)
+            .await
+            .unwrap_err()
+            .to_string();
+
+        assert!(err.contains("failed to resolve 2 secret(s)"), "{}", err);
+        for reference in refs {
+            assert!(err.contains(reference), "{}", err);
+        }
+    }
+
+    #[test]
+    fn exec_command_reports_a_missing_program() {
+        let dir = tempfile::tempdir().unwrap();
+        let missing = dir.path().join("missing");
+
+        let err = exec_command(missing.as_os_str(), &[], &[]).unwrap_err();
+        assert!(err.to_string().contains("exec failed"), "{}", err);
+    }
+
     #[test]
     fn build_env_substitutes_resolved_values() {
         let env = vec![

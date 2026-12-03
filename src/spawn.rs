@@ -91,6 +91,39 @@ fn wait_for_daemon(config: &Config) -> Result<(), Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::Path;
+
+    fn config_in(dir: &Path) -> Config {
+        Config {
+            socket_path: dir.join("op-cache.sock"),
+            ..Config::default()
+        }
+    }
+
+    #[test]
+    fn running_daemon_is_left_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = config_in(dir.path());
+        let _listener = std::os::unix::net::UnixListener::bind(&config.socket_path).unwrap();
+
+        // `spawn_daemon` always fails under test, so Ok means none was started.
+        ensure_daemon_running(&config).unwrap();
+    }
+
+    #[test]
+    fn insecure_socket_dir_is_refused() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o777)).unwrap();
+
+        let result = ensure_daemon_running(&config_in(dir.path()));
+        assert!(
+            matches!(result, Err(Error::InsecurePath(_))),
+            "{:?}",
+            result
+        );
+    }
 
     #[test]
     fn op_variables_are_recognized() {
