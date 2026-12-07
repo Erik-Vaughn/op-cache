@@ -21,7 +21,7 @@ pub fn daemonize(config: Config) -> Result<(), Error> {
     // it's missing and refuse it if it isn't private. A failure makes this
     // process exit with an error, so a client that started it reports that at
     // once instead of after SPAWN_TIMEOUT.
-    fs::ensure_private_dir(config.socket_dir())?;
+    fs::ensure_private_dir(&config.socket_dir())?;
 
     match process::detach()? {
         Detached::Daemon => run_daemon(config),
@@ -31,7 +31,7 @@ pub fn daemonize(config: Config) -> Result<(), Error> {
 
 /// Run the daemon in the foreground (for testing/debugging)
 pub fn run_foreground(config: Config) -> Result<(), Error> {
-    fs::ensure_private_dir(config.socket_dir())?;
+    fs::ensure_private_dir(&config.socket_dir())?;
 
     init_logging(tracing::Level::DEBUG, true);
 
@@ -53,7 +53,7 @@ fn run_daemon(config: Config) -> Result<(), Error> {
     // Only the daemon that wins the lock clears the previous run's log; one
     // that loses appends its error to the running daemon's log instead.
     let _pid_lock = lock_pid_file(&config)?;
-    log.set_len(0)
+    fs::truncate(&log, &config.log_path())
         .map_err(|e| Error::Internal(format!("failed to truncate log file: {}", e)))?;
 
     run_daemon_inner(config)
@@ -85,8 +85,7 @@ fn lock_pid_file(config: &Config) -> Result<File, Error> {
     {
         return Err(Error::Internal("another daemon is already running".into()));
     }
-    pid_file
-        .set_len(0)
+    fs::truncate(&pid_file, &config.pid_path())
         .map_err(|e| Error::Internal(format!("failed to truncate pid file: {}", e)))?;
     writeln!(pid_file, "{}", std::process::id())
         .map_err(|e| Error::Internal(format!("failed to write pid: {}", e)))?;

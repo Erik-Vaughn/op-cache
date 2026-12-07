@@ -24,6 +24,37 @@ pub const MAX_SOCKET_PATH_LEN: usize = std::mem::size_of::<libc::sockaddr_un>()
     - std::mem::offset_of!(libc::sockaddr_un, sun_path)
     - 1;
 
+/// Fail unless `path`, the `socket_path` setting, can name the daemon's
+/// socket.
+pub fn check_socket_path(path: &Path) -> anyhow::Result<()> {
+    // The background daemon runs from `/`, so a relative path would name a
+    // different file there than in the client.
+    if !path.is_absolute() {
+        anyhow::bail!("socket_path must be an absolute path, not {:?}", path);
+    }
+
+    // The socket, pid file, and log file are named after the last part of the
+    // path and live in the directory above it, so `/` or a path ending in `..`
+    // can't hold them.
+    if path.file_name().is_none() {
+        anyhow::bail!("socket_path must end in a file name, not {:?}", path);
+    }
+
+    // A longer path can't be bound or connected to, so a daemon could never
+    // start.
+    let len = path.as_os_str().len();
+    if len > MAX_SOCKET_PATH_LEN {
+        anyhow::bail!(
+            "socket_path must be at most {} bytes long, not {}: {:?}",
+            MAX_SOCKET_PATH_LEN,
+            len,
+            path
+        );
+    }
+
+    Ok(())
+}
+
 /// The daemon's listening socket.
 pub struct Listener(UnixListener);
 
@@ -60,7 +91,7 @@ impl Listener {
     }
 
     /// Wait for the next client.
-    pub async fn accept(&self) -> io::Result<ServerStream> {
+    pub async fn accept(&mut self) -> io::Result<ServerStream> {
         self.0.accept().await.map(|(stream, _addr)| stream)
     }
 }

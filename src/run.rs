@@ -91,7 +91,13 @@ pub fn build_env(
                     "{}: secret contains a NUL byte, which an environment variable can't hold",
                     name.to_string_lossy()
                 ),
-                Some(secret) => Ok((name.clone(), os_string_from_bytes(secret.clone()))),
+                Some(secret) => match os_string_from_bytes(secret.clone()) {
+                    Some(secret) => Ok((name.clone(), secret)),
+                    None => bail!(
+                        "{}: secret is not valid UTF-8, which an environment variable needs here",
+                        name.to_string_lossy()
+                    ),
+                },
                 None => Ok((name.clone(), value.clone())),
             }
         })

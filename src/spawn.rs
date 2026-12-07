@@ -4,7 +4,8 @@ use std::time::{Duration, Instant};
 use crate::config::Config;
 use crate::daemon;
 use crate::error::Error;
-use crate::platform::fs;
+use crate::platform::process::SpawnedDaemon;
+use crate::platform::{fs, process};
 
 const SPAWN_TIMEOUT: Duration = Duration::from_secs(5);
 const POLL_INTERVAL: Duration = Duration::from_millis(50);
@@ -14,7 +15,7 @@ pub fn ensure_daemon_running(config: &Config) -> Result<(), Error> {
     // Never talk to a socket in a directory other users can write to. A
     // directory that can't be created means the daemon can't be started, so
     // that is reported as `SpawnFailed`, and `read` falls back to `op`.
-    fs::ensure_private_dir(config.socket_dir()).map_err(|e| match e {
+    fs::ensure_private_dir(&config.socket_dir()).map_err(|e| match e {
         Error::Internal(msg) => Error::SpawnFailed(msg),
         other => other,
     })?;
@@ -23,56 +24,37 @@ pub fn ensure_daemon_running(config: &Config) -> Result<(), Error> {
         return Ok(());
     }
 
-    spawn_daemon()?;
-    wait_for_daemon(config)
+    let spawned = start_daemon()?;
+    wait_for_daemon(config, spawned)
 }
 
-#[cfg(not(test))]
-fn spawn_daemon() -> Result<(), Error> {
-    let exe_path = std::env::current_exe()
-        .map_err(|e| Error::SpawnFailed(format!("failed to get executable path: {}", e)))?;
+/// Start a daemon process.
+fn start_daemon() -> Result<SpawnedDaemon, Error> {
+    // Under `cargo test`, `current_exe()` is the test binary, and running it
+    // with `daemon` runs every test whose name contains "daemon" instead of
+    // starting one. Some of those tests reach this function themselves, so
+    // each run would start another. Tests therefore never start a daemon.
+    if cfg!(test) {
+        return Err(Error::SpawnFailed("tests never start a daemon".to_string()));
+    }
 
-    let mut cmd = std::process::Command::new(exe_path);
-    cmd.arg("daemon");
     // The daemon never runs `op`, so it gets none of `op`'s variables. They
     // can hold tokens, which it would otherwise keep until it stops.
-    for (name, _) in std::env::vars_os() {
-        if is_op_var(&name) {
-            cmd.env_remove(name);
-        }
-    }
-
-    // The launcher forks the daemon and exits at once. Waiting for it means
-    // it never lingers as a defunct child of the command `run` executes, and
-    // a launcher that fails is reported now instead of after SPAWN_TIMEOUT.
-    let status = cmd
-        .status()
-        .map_err(|e| Error::SpawnFailed(e.to_string()))?;
-    if !status.success() {
-        return Err(Error::SpawnFailed(format!(
-            "the launcher failed ({})",
-            status
-        )));
-    }
-    Ok(())
+    process::spawn_daemon(is_op_var)
 }
 
 /// Whether `name` starts with `OP_`, the prefix of every variable `op` reads
-/// its settings and tokens from.
+/// its settings and tokens from. Windows ignores case in variable names, so
+/// there this does too.
 fn is_op_var(name: &OsStr) -> bool {
-    name.as_encoded_bytes().starts_with(b"OP_")
+    match name.as_encoded_bytes().get(..3) {
+        Some(prefix) if cfg!(windows) => prefix.eq_ignore_ascii_case(b"OP_"),
+        Some(prefix) => prefix == b"OP_",
+        None => false,
+    }
 }
 
-/// Under `cargo test`, `current_exe()` is the test binary, and running it
-/// with `daemon` runs every test whose name contains "daemon" instead of
-/// starting one. Some of those tests reach this function themselves, so each
-/// run would start another. Tests therefore never start a daemon.
-#[cfg(test)]
-fn spawn_daemon() -> Result<(), Error> {
-    Err(Error::SpawnFailed("tests never start a daemon".to_string()))
-}
-
-fn wait_for_daemon(config: &Config) -> Result<(), Error> {
+fn wait_for_daemon(config: &Config, mut spawned: SpawnedDaemon) -> Result<(), Error> {
     let start = Instant::now();
 
     // The request that follows checks the peer before sending anything, so a
@@ -80,6 +62,9 @@ fn wait_for_daemon(config: &Config) -> Result<(), Error> {
     while start.elapsed() < SPAWN_TIMEOUT {
         if daemon::is_running(config) {
             return Ok(());
+        }
+        if let Some(reason) = spawned.early_exit() {
+            return Err(Error::SpawnFailed(reason));
         }
         std::thread::sleep(POLL_INTERVAL);
     }
@@ -106,7 +91,7 @@ mod tests {
         let config = config_in(dir.path());
         let _listener = std::os::unix::net::UnixListener::bind(&config.socket_path).unwrap();
 
-        // `spawn_daemon` always fails under test, so Ok means none was started.
+        // `start_daemon` always fails under test, so Ok means none was started.
         ensure_daemon_running(&config).unwrap();
     }
 
@@ -138,8 +123,9 @@ mod tests {
             assert!(is_op_var(OsStr::new(name)), "{}", name);
         }
         assert!(is_op_var(OsStr::from_bytes(b"OP_\xff")));
-        for name in ["PATH", "HOME", "OPENSSL_CONF", "op_account", "MY_OP_TOKEN"] {
+        for name in ["PATH", "HOME", "OPENSSL_CONF", "OP", "MY_OP_TOKEN"] {
             assert!(!is_op_var(OsStr::new(name)), "{}", name);
         }
+        assert_eq!(is_op_var(OsStr::new("op_account")), cfg!(windows));
     }
 }

@@ -1,7 +1,7 @@
-//! Process-level operations: detaching the daemon, redirecting its output,
-//! hardening it, catching SIGTERM, running a command in place of this one, and
-//! the settings that depend on the user and the system, such as the default
-//! socket path.
+//! Process-level operations: starting and detaching the daemon, redirecting
+//! its output, hardening it, catching SIGTERM, running a command in place of
+//! this one, and the settings that depend on the user and the system, such as
+//! the default socket path.
 
 use std::ffi::{OsStr, OsString};
 use std::fs::File;
@@ -17,6 +17,48 @@ use tracing::{info, warn};
 
 use super::effective_uid;
 use crate::error::Error;
+
+/// A daemon that `spawn_daemon` started.
+pub struct SpawnedDaemon;
+
+impl SpawnedDaemon {
+    /// Why the daemon exited before it started listening, if that is known.
+    /// Here it never is: the daemon is a grandchild of this process, and
+    /// `spawn_daemon` has already waited for the launcher.
+    pub fn early_exit(&mut self) -> Option<String> {
+        None
+    }
+}
+
+/// Run this executable's `daemon` command, leaving out of its environment
+/// each variable whose name `remove` accepts.
+pub fn spawn_daemon(remove: fn(&OsStr) -> bool) -> Result<SpawnedDaemon, Error> {
+    let exe_path = std::env::current_exe()
+        .map_err(|e| Error::SpawnFailed(format!("failed to get executable path: {}", e)))?;
+
+    let mut cmd = Command::new(exe_path);
+    cmd.arg("daemon");
+    for (name, _) in std::env::vars_os() {
+        if remove(&name) {
+            cmd.env_remove(name);
+        }
+    }
+
+    // The launcher forks the daemon and exits at once. Waiting for it means
+    // it never lingers as a defunct child of the command `run` executes, and
+    // a launcher that fails is reported now instead of when the wait for the
+    // daemon times out.
+    let status = cmd
+        .status()
+        .map_err(|e| Error::SpawnFailed(e.to_string()))?;
+    if !status.success() {
+        return Err(Error::SpawnFailed(format!(
+            "the launcher failed ({})",
+            status
+        )));
+    }
+    Ok(SpawnedDaemon)
+}
 
 /// What the calling process does after `detach`.
 pub enum Detached {
@@ -218,9 +260,10 @@ pub fn exec_command(
     bail!("exec failed: {}", err)
 }
 
-/// An `OsString` holding exactly `bytes`.
-pub fn os_string_from_bytes(bytes: Vec<u8>) -> OsString {
-    OsString::from_vec(bytes)
+/// An `OsString` holding exactly `bytes`, or `None` if the system can't hold
+/// them. Unix holds any bytes.
+pub fn os_string_from_bytes(bytes: Vec<u8>) -> Option<OsString> {
+    Some(OsString::from_vec(bytes))
 }
 
 /// Prefer `$XDG_RUNTIME_DIR` (a per-user 0700 tmpfs); otherwise use a

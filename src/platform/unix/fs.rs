@@ -5,10 +5,25 @@ use std::fs::{self, DirBuilder, File, OpenOptions, Permissions};
 use std::io;
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use super::effective_uid;
 use crate::error::Error;
+
+/// Directory that holds the socket, pid file, and log file. The config only
+/// accepts an absolute `socket_path` that ends in a file name, so it always has
+/// a parent; if one doesn't, this is `/`, never a relative path.
+pub fn socket_dir(socket_path: &Path) -> PathBuf {
+    socket_path.parent().unwrap_or(Path::new("/")).to_path_buf()
+}
+
+pub fn pid_path(socket_path: &Path) -> PathBuf {
+    socket_path.with_extension("pid")
+}
+
+pub fn log_path(socket_path: &Path) -> PathBuf {
+    socket_path.with_extension("log")
+}
 
 /// Create `dir` (and any missing parents) with mode 0700, then verify it is
 /// safe to hold the socket.
@@ -84,6 +99,11 @@ pub fn open_private_file(path: &Path) -> io::Result<File> {
     // The file may already exist with looser permissions.
     file.set_permissions(Permissions::from_mode(0o600))?;
     Ok(file)
+}
+
+/// Empty `file`, which `open_private_file` opened at `path`.
+pub fn truncate(file: &File, _path: &Path) -> io::Result<()> {
+    file.set_len(0)
 }
 
 /// Take an exclusive advisory lock on `file` without blocking. Returns
@@ -233,7 +253,7 @@ mod tests {
         let mut file = open_private_file(&path).unwrap();
         file.write_all(b"first run\n").unwrap();
 
-        file.set_len(0).unwrap();
+        truncate(&file, &path).unwrap();
         file.write_all(b"second\n").unwrap();
 
         assert_eq!(fs::read_to_string(&path).unwrap(), "second\n");

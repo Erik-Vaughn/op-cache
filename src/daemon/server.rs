@@ -31,7 +31,7 @@ impl Server {
         // client can see the daemon.
         let mut sigterm = process::terminate_signal()?;
 
-        let listener = ipc::Listener::bind(&self.config.socket_path)?;
+        let mut listener = ipc::Listener::bind(&self.config.socket_path)?;
 
         info!("daemon listening on {}", self.config.socket_path.display());
 

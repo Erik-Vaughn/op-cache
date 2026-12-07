@@ -1,10 +1,10 @@
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use anyhow::Result;
 use serde::Deserialize;
 
-use crate::platform::ipc::MAX_SOCKET_PATH_LEN;
 use crate::platform::process::default_socket_path;
+use crate::platform::{fs, ipc};
 
 /// An unknown key is an error, so a misspelled setting is reported instead
 /// of silently left at its default.
@@ -103,36 +103,7 @@ impl Config {
         options.with_snippet = false;
         let config: Config = serde_saphyr::from_str_with_options(contents, options)?;
 
-        // The background daemon runs from `/`, so a relative path would name
-        // a different file there than in the client.
-        if !config.socket_path.is_absolute() {
-            anyhow::bail!(
-                "socket_path must be an absolute path, not {:?}",
-                config.socket_path
-            );
-        }
-
-        // The socket, pid file, and log file are named after the last part of
-        // the path and live in the directory above it, so `/` or a path ending
-        // in `..` can't hold them.
-        if config.socket_path.file_name().is_none() {
-            anyhow::bail!(
-                "socket_path must end in a file name, not {:?}",
-                config.socket_path
-            );
-        }
-
-        // A longer path can't be bound or connected to, so a daemon could
-        // never start.
-        let len = config.socket_path.as_os_str().len();
-        if len > MAX_SOCKET_PATH_LEN {
-            anyhow::bail!(
-                "socket_path must be at most {} bytes long, not {}: {:?}",
-                MAX_SOCKET_PATH_LEN,
-                len,
-                config.socket_path
-            );
-        }
+        ipc::check_socket_path(&config.socket_path)?;
 
         // `op` gets this long to answer, so 0 would fail every read.
         if config.op_timeout_seconds == 0 {
@@ -142,25 +113,24 @@ impl Config {
         Ok(config)
     }
 
-    /// Directory that holds the socket, pid file, and log file. `parse` only
-    /// accepts an absolute socket path that ends in a file name, so it always
-    /// has a parent; if one doesn't, this is `/`, never a relative path.
-    pub fn socket_dir(&self) -> &Path {
-        self.socket_path.parent().unwrap_or(Path::new("/"))
+    /// The private directory the daemon's files go in.
+    pub fn socket_dir(&self) -> PathBuf {
+        fs::socket_dir(&self.socket_path)
     }
 
     pub fn pid_path(&self) -> PathBuf {
-        self.socket_path.with_extension("pid")
+        fs::pid_path(&self.socket_path)
     }
 
     pub fn log_path(&self) -> PathBuf {
-        self.socket_path.with_extension("log")
+        fs::log_path(&self.socket_path)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::platform::ipc::MAX_SOCKET_PATH_LEN;
 
     #[test]
     fn file_with_every_key_is_parsed() {

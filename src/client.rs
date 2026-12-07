@@ -30,7 +30,7 @@ impl Client {
     }
 
     async fn connect(&self) -> Result<ipc::ClientStream, Error> {
-        fs::validate_private_dir(self.config.socket_dir())?;
+        fs::validate_private_dir(&self.config.socket_dir())?;
         let stream = ipc::connect(&self.config.socket_path)
             .await
             .map_err(Error::ConnectionFailed)?;
