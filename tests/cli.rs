@@ -253,7 +253,7 @@ fn foreground_daemon_stops_cleanly_on_sigterm() {
     sandbox.wait_for_cleanup();
 
     let log = String::from_utf8_lossy(&output.stderr);
-    assert!(log.contains("SIGTERM received"), "{}", log);
+    assert!(log.contains("termination signal received"), "{}", log);
     // Requests are logged at debug level, including the one that stored the
     // secret, but the secret itself never is.
     assert!(log.contains("received request"), "{}", log);

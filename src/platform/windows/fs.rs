@@ -1,0 +1,191 @@
+//! The daemon's files: a folder private to the current user that holds the pid
+//! and log files, and the lock on the pid file.
+
+use std::ffi::OsString;
+use std::fs::{self, File, OpenOptions};
+use std::io;
+use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+use std::os::windows::io::AsRawHandle;
+use std::path::{Path, PathBuf};
+use std::ptr;
+
+use windows_sys::Win32::Foundation::ERROR_LOCK_VIOLATION;
+use windows_sys::Win32::Security::Authorization::{GetNamedSecurityInfoW, SE_FILE_OBJECT};
+use windows_sys::Win32::Security::OWNER_SECURITY_INFORMATION;
+use windows_sys::Win32::Storage::FileSystem::{
+    CreateDirectoryW, LockFileEx, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_OPEN_REPARSE_POINT,
+    LOCKFILE_EXCLUSIVE_LOCK, LOCKFILE_FAIL_IMMEDIATELY,
+};
+use windows_sys::Win32::System::IO::OVERLAPPED;
+
+use super::{current_identity, ipc, owner_sid, wide, SecurityDescriptor};
+use crate::error::Error;
+
+/// `%LOCALAPPDATA%\op-cache`. If the system can't say where that is, this is a
+/// folder at the root of `C:`, which is still absolute and still has to pass
+/// `validate_private_dir`.
+pub(super) fn app_dir() -> PathBuf {
+    directories::BaseDirs::new()
+        .map(|dirs| dirs.data_local_dir().to_path_buf())
+        .unwrap_or_else(|| PathBuf::from(r"C:\"))
+        .join("op-cache")
+}
+
+/// Directory that holds the pid and log files. A pipe is not a file, so this
+/// is the same whatever `socket_path` says.
+pub fn socket_dir(_socket_path: &Path) -> PathBuf {
+    app_dir()
+}
+
+pub fn pid_path(socket_path: &Path) -> PathBuf {
+    file_for(socket_path, ".pid")
+}
+
+pub fn log_path(socket_path: &Path) -> PathBuf {
+    file_for(socket_path, ".log")
+}
+
+/// A file named after the pipe. The suffix is appended, so pipe names that
+/// differ only after a dot keep separate files.
+fn file_for(socket_path: &Path, suffix: &str) -> PathBuf {
+    let mut name = OsString::from(ipc::pipe_name(socket_path));
+    name.push(suffix);
+    app_dir().join(name)
+}
+
+/// Create `dir` (and any missing parents) with access for the current user
+/// only, which what is created inside it inherits, then verify it is safe.
+pub fn ensure_private_dir(dir: &Path) -> Result<(), Error> {
+    create_private_dir(dir)
+        .map_err(|e| Error::Internal(format!("failed to create {}: {}", dir.display(), e)))?;
+    validate_private_dir(dir)
+}
+
+fn create_private_dir(dir: &Path) -> io::Result<()> {
+    if let Some(parent) = dir.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let sid = current_identity()?.sid;
+    let descriptor = SecurityDescriptor::from_sddl(&format!("O:{sid}D:P(A;OICI;FA;;;{sid})"))?;
+    let attributes = descriptor.attributes();
+    let path = wide(dir.as_os_str())?;
+    // SAFETY: `path` is NUL-terminated, and `attributes` and the descriptor it
+    // points to live for the call.
+    if unsafe { CreateDirectoryW(path.as_ptr(), &attributes) } == 0 {
+        let err = io::Error::last_os_error();
+        if err.kind() != io::ErrorKind::AlreadyExists {
+            return Err(err);
+        }
+    }
+    Ok(())
+}
+
+/// Verify that `dir` is a real directory (not a link or junction) owned by the
+/// current user. If its metadata can't be read, for example because it doesn't
+/// exist, the error is `Error::ConnectionFailed`, so a client treats it like a
+/// daemon it can't reach.
+pub fn validate_private_dir(dir: &Path) -> Result<(), Error> {
+    let meta = fs::symlink_metadata(dir).map_err(Error::ConnectionFailed)?;
+
+    let reason = if is_reparse_point(&meta) {
+        "it is a link or junction"
+    } else if !meta.is_dir() {
+        "it is not a directory"
+    } else {
+        match (path_owner(dir), current_identity()) {
+            (Ok(owner), Ok(us)) if owner == us.sid => return Ok(()),
+            (Ok(_), Ok(_)) => "it is not owned by the current user",
+            _ => "its owner could not be checked",
+        }
+    };
+
+    Err(Error::InsecurePath(format!(
+        "{} is not safe to hold the daemon's files because {}; remove it so op-cache can create it again",
+        dir.display(),
+        reason
+    )))
+}
+
+fn is_reparse_point(meta: &fs::Metadata) -> bool {
+    meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+}
+
+fn path_owner(path: &Path) -> io::Result<String> {
+    let path = wide(path.as_os_str())?;
+    owner_sid(|owner, descriptor| {
+        // SAFETY: `path` is NUL-terminated and the out-pointers are writable.
+        unsafe {
+            GetNamedSecurityInfoW(
+                path.as_ptr(),
+                SE_FILE_OBJECT,
+                OWNER_SECURITY_INFORMATION,
+                owner,
+                ptr::null_mut(),
+                ptr::null_mut(),
+                ptr::null_mut(),
+                descriptor,
+            )
+        }
+    })
+}
+
+/// Open `path` for reading and appending, refusing a link at the final
+/// component. Access comes from the private folder. The file is not truncated;
+/// callers truncate once they hold whatever lock they need.
+pub fn open_private_file(path: &Path) -> io::Result<File> {
+    let file = OpenOptions::new()
+        .read(true)
+        .append(true)
+        .create(true)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)?;
+    if is_reparse_point(&file.metadata()?) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "refusing to open a link",
+        ));
+    }
+    Ok(file)
+}
+
+/// Empty `file`, which `open_private_file` opened at `path`. An append-only
+/// handle can't change a file's length, so this opens a second one.
+pub fn truncate(_file: &File, path: &Path) -> io::Result<()> {
+    OpenOptions::new()
+        .write(true)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)?
+        .set_len(0)
+}
+
+/// Take an exclusive lock on `file` without blocking. Returns `Ok(false)` if
+/// another handle already holds it. The lock is released when `file` is closed
+/// or the process exits.
+///
+/// Windows locks stop other handles from reading the locked bytes, so the lock
+/// covers one byte far past the end, and the pid stays readable.
+pub fn try_lock_exclusive(file: &File) -> io::Result<bool> {
+    let mut overlapped = OVERLAPPED::default();
+    overlapped.Anonymous.Anonymous.OffsetHigh = 0x7fff_ffff;
+    // SAFETY: the handle is open while `file` is borrowed, and `overlapped`
+    // lives for the call, which completes before returning.
+    if unsafe {
+        LockFileEx(
+            file.as_raw_handle(),
+            LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY,
+            0,
+            1,
+            0,
+            &mut overlapped,
+        )
+    } != 0
+    {
+        return Ok(true);
+    }
+    let err = io::Error::last_os_error();
+    if err.raw_os_error() == Some(ERROR_LOCK_VIOLATION as i32) {
+        Ok(false)
+    } else {
+        Err(err)
+    }
+}

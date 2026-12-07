@@ -131,8 +131,16 @@ fn cmd_stop(config: Config) -> Result<()> {
 }
 
 fn cmd_daemon(config: Config) -> Result<()> {
-    daemon::daemonize(config)?;
-    Ok(())
+    match daemon::daemonize(config) {
+        // The client that started this process sees only its exit code, so
+        // losing to another daemon needs one that doesn't read as a failure.
+        #[cfg(windows)]
+        Err(e @ error::Error::AlreadyRunning) => {
+            eprintln!("Error: {}", e);
+            std::process::exit(platform::process::ALREADY_RUNNING_EXIT_CODE);
+        }
+        result => Ok(result?),
+    }
 }
 
 fn cmd_daemon_foreground(config: Config) -> Result<()> {

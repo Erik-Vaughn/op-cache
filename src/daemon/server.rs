@@ -98,7 +98,7 @@ impl Server {
                     break;
                 }
                 _ = sigterm.recv() => {
-                    info!("SIGTERM received, shutting down");
+                    info!("termination signal received, shutting down");
                     let _ = shutdown_tx.send(true);
                     break;
                 }

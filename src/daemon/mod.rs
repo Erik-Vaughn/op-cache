@@ -83,7 +83,7 @@ fn lock_pid_file(config: &Config) -> Result<File, Error> {
     if !fs::try_lock_exclusive(&pid_file)
         .map_err(|e| Error::Internal(format!("failed to lock pid file: {}", e)))?
     {
-        return Err(Error::Internal("another daemon is already running".into()));
+        return Err(Error::AlreadyRunning);
     }
     fs::truncate(&pid_file, &config.pid_path())
         .map_err(|e| Error::Internal(format!("failed to truncate pid file: {}", e)))?;

@@ -34,6 +34,10 @@ pub enum Error {
     #[error("insecure path: {0}")]
     InsecurePath(String),
 
+    /// Another daemon holds the pid file lock.
+    #[error("internal error: another daemon is already running")]
+    AlreadyRunning,
+
     #[error("internal error: {0}")]
     Internal(String),
 }

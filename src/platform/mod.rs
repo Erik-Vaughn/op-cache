@@ -6,3 +6,9 @@ mod unix;
 
 #[cfg(unix)]
 pub use unix::{fs, ipc, process};
+
+#[cfg(windows)]
+mod windows;
+
+#[cfg(windows)]
+pub use windows::{fs, ipc, process};
