@@ -12,6 +12,7 @@ use crate::protocol::{read_message, write_message, Request, Response};
 use super::cache::Cache;
 
 const MAINTENANCE_INTERVAL: Duration = Duration::from_secs(30);
+const ACCEPT_ERROR_BACKOFF: Duration = Duration::from_millis(100);
 
 pub struct Server {
     config: Config,
@@ -78,6 +79,10 @@ impl Server {
                         }
                         Err(e) => {
                             error!("accept error: {}", e);
+                            // An error such as running out of file descriptors
+                            // lasts a while, and retrying at once would spin
+                            // the CPU and flood the log.
+                            tokio::time::sleep(ACCEPT_ERROR_BACKOFF).await;
                         }
                     }
                 }
