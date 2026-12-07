@@ -1,65 +1,14 @@
-//! Helpers for the daemon's files and socket: keeping the socket directory
-//! and the pid and log files private to the current user, removing a
-//! leftover socket, locking the pid file, and checking that the process on
-//! the other end of a socket is the same user.
+//! The daemon's files: keeping the socket directory and the pid and log files
+//! private to the current user, and locking the pid file.
 
 use std::fs::{self, DirBuilder, File, OpenOptions, Permissions};
 use std::io;
 use std::os::fd::AsRawFd;
-use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::Path;
 
+use super::effective_uid;
 use crate::error::Error;
-
-pub fn effective_uid() -> u32 {
-    // SAFETY: geteuid has no preconditions and cannot fail.
-    unsafe { libc::geteuid() }
-}
-
-/// UID of the process on the other end of a connected Unix socket, as
-/// reported by the kernel.
-pub fn peer_uid(socket: &impl AsRawFd) -> io::Result<u32> {
-    let mut cred = libc::ucred {
-        pid: 0,
-        uid: 0,
-        gid: 0,
-    };
-    let mut len = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
-    // SAFETY: `cred` and `len` are valid for writes, and `len` is the size of `cred`.
-    let rc = unsafe {
-        libc::getsockopt(
-            socket.as_raw_fd(),
-            libc::SOL_SOCKET,
-            libc::SO_PEERCRED,
-            &mut cred as *mut libc::ucred as *mut libc::c_void,
-            &mut len,
-        )
-    };
-    if rc != 0 {
-        return Err(io::Error::last_os_error());
-    }
-    Ok(cred.uid)
-}
-
-/// Fail unless the process on the other end of `socket` runs as the current
-/// user. Call this before exchanging any secret, so none is sent to another
-/// user's process or accepted from one.
-pub fn verify_peer(socket: &impl AsRawFd) -> Result<(), Error> {
-    let peer = peer_uid(socket)
-        .map_err(|e| Error::UntrustedPeer(format!("could not read peer credentials: {}", e)))?;
-    check_peer_uid(peer, effective_uid())
-}
-
-fn check_peer_uid(peer: u32, euid: u32) -> Result<(), Error> {
-    if peer == euid {
-        Ok(())
-    } else {
-        Err(Error::UntrustedPeer(format!(
-            "the socket peer runs as uid {}, not uid {}",
-            peer, euid
-        )))
-    }
-}
 
 /// Create `dir` (and any missing parents) with mode 0700, then verify it is
 /// safe to hold the socket.
@@ -121,40 +70,6 @@ fn check_dir_attributes(
     )))
 }
 
-/// Remove a leftover socket at `path` so a new one can be bound. Anything
-/// else at `path` (a regular file, directory, or symlink) is left alone and
-/// reported as an error, so a mistyped `socket_path` cannot delete user data.
-pub fn remove_stale_socket(path: &Path) -> Result<(), Error> {
-    let meta = match fs::symlink_metadata(path) {
-        Ok(meta) => meta,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
-        Err(e) => {
-            return Err(Error::Internal(format!(
-                "failed to inspect {}: {}",
-                path.display(),
-                e
-            )))
-        }
-    };
-
-    if !meta.file_type().is_socket() {
-        return Err(Error::Internal(format!(
-            "refusing to remove {}: it exists and is not a socket",
-            path.display()
-        )));
-    }
-
-    match fs::remove_file(path) {
-        Ok(()) => Ok(()),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
-        Err(e) => Err(Error::Internal(format!(
-            "failed to remove stale socket {}: {}",
-            path.display(),
-            e
-        ))),
-    }
-}
-
 /// Open `path` for writing with mode 0600, refusing to follow a symlink at the
 /// final component. The file is not truncated; callers truncate once they
 /// hold whatever lock they need. Writes always append, so after a truncation
@@ -196,26 +111,6 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         fs::set_permissions(dir.path(), Permissions::from_mode(mode)).unwrap();
         dir
-    }
-
-    #[test]
-    fn peer_uid_of_socket_pair_is_current_user() {
-        let (a, b) = std::os::unix::net::UnixStream::pair().unwrap();
-        assert_eq!(peer_uid(&a).unwrap(), effective_uid());
-        assert!(verify_peer(&b).is_ok());
-    }
-
-    #[test]
-    fn peer_check_rejects_other_uid() {
-        let result = check_peer_uid(0, 1000);
-        assert!(matches!(result, Err(Error::UntrustedPeer(m)) if m.contains("uid 0")));
-    }
-
-    #[test]
-    fn peer_uid_fails_on_non_socket() {
-        let file = File::open("/dev/null").unwrap();
-        assert!(peer_uid(&file).is_err());
-        assert!(matches!(verify_peer(&file), Err(Error::UntrustedPeer(_))));
     }
 
     #[test]
@@ -293,36 +188,6 @@ mod tests {
         assert!(
             matches!(result, Err(Error::ConnectionFailed(e)) if e.kind() == io::ErrorKind::NotFound)
         );
-    }
-
-    #[test]
-    fn remove_stale_socket_accepts_missing_path() {
-        let dir = dir_with_mode(0o700);
-        assert!(remove_stale_socket(&dir.path().join("none")).is_ok());
-    }
-
-    #[test]
-    fn remove_stale_socket_removes_a_socket() {
-        let dir = dir_with_mode(0o700);
-        let path = dir.path().join("s.sock");
-        drop(std::os::unix::net::UnixListener::bind(&path).unwrap());
-        assert!(path.exists());
-
-        remove_stale_socket(&path).unwrap();
-
-        assert!(!path.exists());
-    }
-
-    #[test]
-    fn remove_stale_socket_refuses_regular_file() {
-        let dir = dir_with_mode(0o700);
-        let path = dir.path().join("f");
-        fs::write(&path, "keep").unwrap();
-
-        let result = remove_stale_socket(&path);
-
-        assert!(matches!(result, Err(Error::Internal(m)) if m.contains("not a socket")));
-        assert_eq!(fs::read_to_string(&path).unwrap(), "keep");
     }
 
     #[test]

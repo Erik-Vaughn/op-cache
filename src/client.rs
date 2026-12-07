@@ -1,14 +1,12 @@
 use std::ffi::{OsStr, OsString};
-use std::os::unix::ffi::OsStrExt;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use tokio::net::UnixStream;
 use tokio::process::Command;
 
 use crate::config::Config;
 use crate::error::Error;
-use crate::fsutil;
+use crate::platform::{fs, ipc};
 use crate::protocol::{read_message, write_message, CacheStats, Request, Response, Secret};
 use crate::spawn::ensure_daemon_running;
 
@@ -31,14 +29,14 @@ impl Client {
         }
     }
 
-    async fn connect(&self) -> Result<UnixStream, Error> {
-        fsutil::validate_private_dir(self.config.socket_dir())?;
-        let stream = UnixStream::connect(&self.config.socket_path)
+    async fn connect(&self) -> Result<ipc::ClientStream, Error> {
+        fs::validate_private_dir(self.config.socket_dir())?;
+        let stream = ipc::connect(&self.config.socket_path)
             .await
             .map_err(Error::ConnectionFailed)?;
         // Check who is listening before sending them a secret or trusting a
         // value they send back.
-        fsutil::verify_peer(&stream)?;
+        ipc::verify_server(&stream)?;
         Ok(stream)
     }
 
@@ -75,14 +73,20 @@ impl Client {
     fn cache_key(reference: &str, identity: &Identity) -> String {
         let fields = [
             Some(reference.as_bytes()),
-            identity.account.as_deref().map(OsStrExt::as_bytes),
+            identity.account.as_deref().map(OsStr::as_encoded_bytes),
             identity
                 .service_account_token
                 .as_deref()
-                .map(OsStrExt::as_bytes),
-            identity.connect_host.as_deref().map(OsStrExt::as_bytes),
-            identity.connect_token.as_deref().map(OsStrExt::as_bytes),
-            identity.config_dir.as_deref().map(OsStrExt::as_bytes),
+                .map(OsStr::as_encoded_bytes),
+            identity
+                .connect_host
+                .as_deref()
+                .map(OsStr::as_encoded_bytes),
+            identity
+                .connect_token
+                .as_deref()
+                .map(OsStr::as_encoded_bytes),
+            identity.config_dir.as_deref().map(OsStr::as_encoded_bytes),
         ];
         let mut hasher = blake3::Hasher::new();
         for field in fields {

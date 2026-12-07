@@ -1,8 +1,10 @@
-use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 use anyhow::Result;
 use serde::Deserialize;
+
+use crate::platform::ipc::MAX_SOCKET_PATH_LEN;
+use crate::platform::process::default_socket_path;
 
 /// An unknown key is an error, so a misspelled setting is reported instead
 /// of silently left at its default.
@@ -31,26 +33,6 @@ pub struct Config {
     pub lock_memory: bool,
 }
 
-/// Prefer `$XDG_RUNTIME_DIR` (a per-user 0700 tmpfs); otherwise use a
-/// per-user directory under `/tmp`. Either way op-cache gets a directory of
-/// its own, which `fsutil::ensure_private_dir` creates with mode 0700. One
-/// that already exists and isn't private, such as a `/tmp/op-cache-<uid>`
-/// made by another user, is refused.
-fn default_socket_path() -> PathBuf {
-    socket_path_for(
-        std::env::var_os("XDG_RUNTIME_DIR"),
-        crate::fsutil::effective_uid(),
-    )
-}
-
-fn socket_path_for(xdg_runtime_dir: Option<OsString>, euid: u32) -> PathBuf {
-    let dir = match xdg_runtime_dir.map(PathBuf::from) {
-        Some(xdg) if xdg.is_absolute() => xdg.join("op-cache"),
-        _ => PathBuf::from(format!("/tmp/op-cache-{}", euid)),
-    };
-    dir.join("op-cache.sock")
-}
-
 fn default_ttl_seconds() -> u64 {
     900 // 15 minutes
 }
@@ -66,12 +48,6 @@ fn default_op_path() -> String {
 fn default_op_timeout_seconds() -> u64 {
     30
 }
-
-/// The longest path a Unix socket can be bound to: the size of
-/// `sockaddr_un.sun_path`, less its terminating NUL. 107 bytes on Linux.
-const MAX_SOCKET_PATH_LEN: usize = std::mem::size_of::<libc::sockaddr_un>()
-    - std::mem::offset_of!(libc::sockaddr_un, sun_path)
-    - 1;
 
 /// The config file inside the user's config directory, or `None` if no home
 /// directory could be found. There's then no place of the user's own to read
@@ -185,30 +161,6 @@ impl Config {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn socket_path_uses_xdg_runtime_dir() {
-        let path = socket_path_for(Some("/run/user/1000".into()), 1000);
-        assert_eq!(path, PathBuf::from("/run/user/1000/op-cache/op-cache.sock"));
-    }
-
-    #[test]
-    fn socket_path_falls_back_to_per_user_tmp_dir() {
-        let path = socket_path_for(None, 1234);
-        assert_eq!(path, PathBuf::from("/tmp/op-cache-1234/op-cache.sock"));
-    }
-
-    #[test]
-    fn socket_path_ignores_relative_xdg_runtime_dir() {
-        let path = socket_path_for(Some("relative/dir".into()), 1234);
-        assert_eq!(path, PathBuf::from("/tmp/op-cache-1234/op-cache.sock"));
-    }
-
-    #[test]
-    fn socket_path_ignores_empty_xdg_runtime_dir() {
-        let path = socket_path_for(Some("".into()), 1234);
-        assert_eq!(path, PathBuf::from("/tmp/op-cache-1234/op-cache.sock"));
-    }
 
     #[test]
     fn file_with_every_key_is_parsed() {

@@ -1,11 +1,10 @@
 use std::ffi::OsStr;
-use std::os::unix::ffi::OsStrExt;
 use std::time::{Duration, Instant};
 
 use crate::config::Config;
 use crate::daemon;
 use crate::error::Error;
-use crate::fsutil;
+use crate::platform::fs;
 
 const SPAWN_TIMEOUT: Duration = Duration::from_secs(5);
 const POLL_INTERVAL: Duration = Duration::from_millis(50);
@@ -15,7 +14,7 @@ pub fn ensure_daemon_running(config: &Config) -> Result<(), Error> {
     // Never talk to a socket in a directory other users can write to. A
     // directory that can't be created means the daemon can't be started, so
     // that is reported as `SpawnFailed`, and `read` falls back to `op`.
-    fsutil::ensure_private_dir(config.socket_dir()).map_err(|e| match e {
+    fs::ensure_private_dir(config.socket_dir()).map_err(|e| match e {
         Error::Internal(msg) => Error::SpawnFailed(msg),
         other => other,
     })?;
@@ -61,7 +60,7 @@ fn spawn_daemon() -> Result<(), Error> {
 /// Whether `name` starts with `OP_`, the prefix of every variable `op` reads
 /// its settings and tokens from.
 fn is_op_var(name: &OsStr) -> bool {
-    name.as_bytes().starts_with(b"OP_")
+    name.as_encoded_bytes().starts_with(b"OP_")
 }
 
 /// Under `cargo test`, `current_exe()` is the test binary, and running it
@@ -91,6 +90,7 @@ fn wait_for_daemon(config: &Config) -> Result<(), Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::os::unix::ffi::OsStrExt;
     use std::path::Path;
 
     fn config_in(dir: &Path) -> Config {

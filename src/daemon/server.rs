@@ -1,15 +1,12 @@
-use std::os::unix::fs::PermissionsExt;
 use std::sync::Arc;
 use std::time::Duration;
 
-use tokio::net::{UnixListener, UnixStream};
-use tokio::signal::unix::{signal, SignalKind};
 use tokio::sync::watch;
 use tracing::{debug, error, info, warn};
 
 use crate::config::Config;
 use crate::error::Error;
-use crate::fsutil;
+use crate::platform::{ipc, process};
 use crate::protocol::{read_message, write_message, Request, Response};
 
 use super::cache::Cache;
@@ -29,38 +26,11 @@ impl Server {
     }
 
     pub async fn run(&self) -> Result<(), Error> {
-        // Remove a leftover socket, but never anything that is not a socket.
-        fsutil::remove_stale_socket(&self.config.socket_path)?;
-
         // Register before binding, so the handler is in place by the time any
         // client can see the daemon.
-        let mut sigterm = signal(SignalKind::terminate())
-            .map_err(|e| Error::Internal(format!("failed to register SIGTERM handler: {}", e)))?;
+        let mut sigterm = process::terminate_signal()?;
 
-        // Bind under a umask that creates the socket 0600, so it never has
-        // looser permissions, even briefly. umask is process-wide, but the
-        // runtime is single-threaded and nothing is awaited between the two
-        // calls, so no other file is created under it.
-        // SAFETY: umask takes only a mode and can't fail.
-        let old_umask = unsafe { libc::umask(0o177) };
-        let bind_result = UnixListener::bind(&self.config.socket_path);
-        // SAFETY: as above.
-        unsafe { libc::umask(old_umask) };
-
-        let listener =
-            bind_result.map_err(|e| Error::Internal(format!("failed to bind socket: {}", e)))?;
-
-        // Set 0600 explicitly as well (belt and suspenders)
-        if let Err(e) = std::fs::set_permissions(
-            &self.config.socket_path,
-            std::fs::Permissions::from_mode(0o600),
-        ) {
-            let _ = std::fs::remove_file(&self.config.socket_path);
-            return Err(Error::Internal(format!(
-                "failed to set socket permissions: {}",
-                e
-            )));
-        }
+        let listener = ipc::Listener::bind(&self.config.socket_path)?;
 
         info!("daemon listening on {}", self.config.socket_path.display());
 
@@ -83,10 +53,10 @@ impl Server {
             tokio::select! {
                 result = listener.accept() => {
                     match result {
-                        Ok((stream, _addr)) => {
+                        Ok(stream) => {
                             // The socket is 0600, so this only trips if that
                             // protection is bypassed; drop the connection.
-                            if let Err(e) = fsutil::verify_peer(&stream) {
+                            if let Err(e) = ipc::verify_client(&stream) {
                                 warn!("rejected connection: {}", e);
                                 continue;
                             }
@@ -134,7 +104,7 @@ impl Server {
         self.cache.clear();
 
         // Remove the socket and pid file.
-        let _ = std::fs::remove_file(&self.config.socket_path);
+        ipc::remove_endpoint(&self.config.socket_path);
         let _ = std::fs::remove_file(self.config.pid_path());
 
         Ok(())
@@ -142,7 +112,7 @@ impl Server {
 }
 
 async fn handle_connection(
-    mut stream: UnixStream,
+    mut stream: ipc::ServerStream,
     cache: Arc<Cache>,
     shutdown_rx: &mut watch::Receiver<bool>,
     shutdown_tx: Arc<watch::Sender<bool>>,

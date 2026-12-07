@@ -1,13 +1,13 @@
 use std::collections::{HashMap, HashSet};
-use std::ffi::{OsStr, OsString};
-use std::os::unix::ffi::{OsStrExt, OsStringExt};
-use std::os::unix::process::CommandExt;
-use std::process::Command;
+use std::ffi::OsString;
 
 use anyhow::{bail, Result};
 use futures::stream::{self, StreamExt};
 
 use crate::client::Client;
+use crate::platform::process::os_string_from_bytes;
+
+pub use crate::platform::process::exec_command;
 
 const MAX_CONCURRENT_READS: usize = 8;
 
@@ -19,7 +19,7 @@ pub fn collect_op_refs(env: &[(OsString, OsString)]) -> Result<Vec<&str>> {
     let mut seen = HashSet::new();
     let mut refs = Vec::new();
     for (name, value) in env {
-        if !value.as_bytes().starts_with(b"op://") {
+        if !value.as_encoded_bytes().starts_with(b"op://") {
             continue;
         }
         let Some(reference) = value.to_str() else {
@@ -91,34 +91,17 @@ pub fn build_env(
                     "{}: secret contains a NUL byte, which an environment variable can't hold",
                     name.to_string_lossy()
                 ),
-                Some(secret) => Ok((name.clone(), OsString::from_vec(secret.clone()))),
+                Some(secret) => Ok((name.clone(), os_string_from_bytes(secret.clone()))),
                 None => Ok((name.clone(), value.clone())),
             }
         })
         .collect()
 }
 
-/// Replace the current process with the given command and environment.
-/// This function does not return on success.
-pub fn exec_command(
-    program: &OsStr,
-    args: &[OsString],
-    env: &[(OsString, OsString)],
-) -> Result<()> {
-    let mut cmd = Command::new(program);
-    cmd.args(args);
-    cmd.env_clear();
-    for (k, v) in env {
-        cmd.env(k, v);
-    }
-    // exec replaces the process; if it returns, something went wrong
-    let err = cmd.exec();
-    bail!("exec failed: {}", err)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::os::unix::ffi::{OsStrExt, OsStringExt};
 
     #[test]
     fn collect_op_refs_finds_op_values() {
@@ -207,15 +190,6 @@ mod tests {
         for reference in refs {
             assert!(err.contains(reference), "{}", err);
         }
-    }
-
-    #[test]
-    fn exec_command_reports_a_missing_program() {
-        let dir = tempfile::tempdir().unwrap();
-        let missing = dir.path().join("missing");
-
-        let err = exec_command(missing.as_os_str(), &[], &[]).unwrap_err();
-        assert!(err.to_string().contains("exec failed"), "{}", err);
     }
 
     #[test]
