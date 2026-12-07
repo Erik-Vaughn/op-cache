@@ -18,7 +18,6 @@ pub fn effective_uid() -> u32 {
 
 /// UID of the process on the other end of a connected Unix socket, as
 /// reported by the kernel.
-#[cfg(any(target_os = "linux", target_os = "android"))]
 pub fn peer_uid(socket: &impl AsRawFd) -> io::Result<u32> {
     let mut cred = libc::ucred {
         pid: 0,
@@ -40,20 +39,6 @@ pub fn peer_uid(socket: &impl AsRawFd) -> io::Result<u32> {
         return Err(io::Error::last_os_error());
     }
     Ok(cred.uid)
-}
-
-/// UID of the process on the other end of a connected Unix socket, as
-/// reported by the kernel.
-#[cfg(not(any(target_os = "linux", target_os = "android")))]
-pub fn peer_uid(socket: &impl AsRawFd) -> io::Result<u32> {
-    let mut uid: libc::uid_t = 0;
-    let mut gid: libc::gid_t = 0;
-    // SAFETY: `uid` and `gid` are valid for writes.
-    let rc = unsafe { libc::getpeereid(socket.as_raw_fd(), &mut uid, &mut gid) };
-    if rc != 0 {
-        return Err(io::Error::last_os_error());
-    }
-    Ok(uid)
 }
 
 /// Fail unless the process on the other end of `socket` runs as the current

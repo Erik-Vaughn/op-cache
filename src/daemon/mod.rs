@@ -186,9 +186,8 @@ fn run_daemon_inner(config: Config) -> Result<(), Error> {
 }
 
 /// Keep secrets out of core dumps, out of ptrace/`/proc/<pid>/mem` reach of
-/// other same-user processes (Linux and Android only), and (optionally) out
-/// of swap. Each step is best effort: a failure is logged and the daemon
-/// keeps running.
+/// other same-user processes, and (optionally) out of swap. Each step is best
+/// effort: a failure is logged and the daemon keeps running.
 fn harden_process(config: &Config) {
     let no_core = libc::rlimit {
         rlim_cur: 0,
@@ -202,15 +201,12 @@ fn harden_process(config: &Config) {
         );
     }
 
-    #[cfg(any(target_os = "linux", target_os = "android"))]
-    {
-        // SAFETY: PR_SET_DUMPABLE takes one integer argument.
-        if unsafe { libc::prctl(libc::PR_SET_DUMPABLE, 0, 0, 0, 0) } != 0 {
-            warn!(
-                "could not mark the daemon non-dumpable: {}",
-                std::io::Error::last_os_error()
-            );
-        }
+    // SAFETY: PR_SET_DUMPABLE takes one integer argument.
+    if unsafe { libc::prctl(libc::PR_SET_DUMPABLE, 0, 0, 0, 0) } != 0 {
+        warn!(
+            "could not mark the daemon non-dumpable: {}",
+            std::io::Error::last_os_error()
+        );
     }
 
     if config.lock_memory {
@@ -309,8 +305,8 @@ mod tests {
     /// copy of the listener until it runs its program, and while it does,
     /// connecting succeeds.
     ///
-    /// Linux and Android only: other systems, such as macOS, may not let
-    /// `mknod` create a socket file.
+    /// Linux and Android only: other systems may not let `mknod` create a
+    /// socket file.
     #[cfg(any(target_os = "linux", target_os = "android"))]
     fn create_stale_socket(path: &Path) {
         use std::ffi::CString;

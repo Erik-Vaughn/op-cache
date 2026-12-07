@@ -21,7 +21,7 @@ cargo build --release
 # Binary at target/release/op-cache
 ```
 
-op-cache is built and tested on Linux. The code has branches for macOS and the BSDs, but they haven't been tested.
+op-cache runs on Linux. macOS and the BSDs aren't supported.
 
 ## Usage
 

@@ -48,6 +48,9 @@ Run `op-cache stop` before upgrading. The default socket has moved from `/tmp/op
 - If no home directory can be found, no config file is read; previously `./~/.config/op-cache/config.yaml` in the current directory was used.
 - The daemon's log file no longer contains terminal color codes.
 
+### Removed
+- Support for macOS and the BSDs. op-cache runs on Linux.
+
 ## 0.2.0
 
 ### Added
