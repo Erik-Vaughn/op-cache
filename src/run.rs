@@ -107,6 +107,8 @@ pub fn build_env(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::TestDir;
+    #[cfg(unix)]
     use std::os::unix::ffi::{OsStrExt, OsStringExt};
 
     #[test]
@@ -141,6 +143,7 @@ mod tests {
         assert_eq!(refs, vec!["op://vault/item/field", "op://vault/other/key"]);
     }
 
+    #[cfg(unix)]
     #[test]
     fn collect_op_refs_rejects_non_utf8_reference() {
         let env = vec![(
@@ -152,25 +155,25 @@ mod tests {
     }
 
     /// A client with no daemon in reach, so every read runs `op_path`.
-    fn client_without_daemon(dir: &tempfile::TempDir, op_path: &str) -> Client {
+    fn client_without_daemon(dir: &TestDir, op_path: &str) -> Client {
         Client::new(crate::config::Config {
-            socket_path: dir.path().join("op-cache.sock"),
             op_path: op_path.to_string(),
-            ..crate::config::Config::default()
+            ..dir.config()
         })
     }
 
     #[tokio::test]
     async fn resolve_refs_reads_each_reference() {
-        let dir = tempfile::tempdir().unwrap();
-        let client = client_without_daemon(&dir, "echo");
+        let dir = TestDir::new();
+        let client = client_without_daemon(&dir, &dir.echo_op());
         let refs = ["op://vault/item/a", "op://vault/item/b"];
 
         let resolved = resolve_refs(&client, &refs, None).await.unwrap();
 
         assert_eq!(resolved.len(), refs.len());
         for reference in refs {
-            // `echo` prints its arguments, so each value names its reference.
+            // The fake `op` prints its arguments, so each value names its
+            // reference.
             let expected = format!("read --no-newline {}", reference);
             assert!(
                 resolved[reference].starts_with(expected.as_bytes()),
@@ -183,8 +186,8 @@ mod tests {
 
     #[tokio::test]
     async fn resolve_refs_reports_every_failure() {
-        let dir = tempfile::tempdir().unwrap();
-        let client = client_without_daemon(&dir, "false");
+        let dir = TestDir::new();
+        let client = client_without_daemon(&dir, &dir.failing_op());
         let refs = ["op://vault/item/a", "op://vault/item/b"];
 
         let err = resolve_refs(&client, &refs, None)
@@ -229,6 +232,7 @@ mod tests {
         assert_eq!(result[1], ("SECRET_B".into(), "s3cret".into()));
     }
 
+    #[cfg(unix)]
     #[test]
     fn build_env_keeps_non_utf8_variables() {
         let name = OsString::from_vec(b"NAME_\xff".to_vec());
@@ -240,6 +244,7 @@ mod tests {
         assert_eq!(result, vec![(name, value)]);
     }
 
+    #[cfg(unix)]
     #[test]
     fn build_env_substitutes_binary_secret_exactly() {
         let env = vec![("SECRET".into(), "op://vault/item/file".into())];
@@ -248,6 +253,23 @@ mod tests {
 
         let result = build_env(&env, &resolved).unwrap();
         assert_eq!(result[0].1.as_bytes(), [0xff, 0xfe, b'a']);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn build_env_rejects_secret_that_is_not_utf8() {
+        let env = vec![("SECRET".into(), "op://vault/item/file".into())];
+        let mut resolved = HashMap::new();
+        resolved.insert("op://vault/item/file".into(), vec![0xff, 0xfe, b'a']);
+
+        let err = build_env(&env, &resolved).unwrap_err();
+        assert!(
+            err.to_string().contains(
+                "SECRET: secret is not valid UTF-8, which an environment variable needs here"
+            ),
+            "{}",
+            err
+        );
     }
 
     #[test]

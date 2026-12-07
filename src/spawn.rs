@@ -75,34 +75,29 @@ fn wait_for_daemon(config: &Config, mut spawned: SpawnedDaemon) -> Result<(), Er
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::{TestDir, TestListener};
+    #[cfg(unix)]
     use std::os::unix::ffi::OsStrExt;
-    use std::path::Path;
 
-    fn config_in(dir: &Path) -> Config {
-        Config {
-            socket_path: dir.join("op-cache.sock"),
-            ..Config::default()
-        }
-    }
-
-    #[test]
-    fn running_daemon_is_left_alone() {
-        let dir = tempfile::tempdir().unwrap();
-        let config = config_in(dir.path());
-        let _listener = std::os::unix::net::UnixListener::bind(&config.socket_path).unwrap();
+    #[tokio::test]
+    async fn running_daemon_is_left_alone() {
+        let dir = TestDir::new();
+        let config = dir.config();
+        let _listener = TestListener::bind(&config.socket_path);
 
         // `start_daemon` always fails under test, so Ok means none was started.
         ensure_daemon_running(&config).unwrap();
     }
 
+    #[cfg(unix)]
     #[test]
     fn insecure_socket_dir_is_refused() {
         use std::os::unix::fs::PermissionsExt;
 
-        let dir = tempfile::tempdir().unwrap();
+        let dir = TestDir::new();
         std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o777)).unwrap();
 
-        let result = ensure_daemon_running(&config_in(dir.path()));
+        let result = ensure_daemon_running(&dir.config());
         assert!(
             matches!(result, Err(Error::InsecurePath(_))),
             "{:?}",
@@ -122,6 +117,7 @@ mod tests {
         ] {
             assert!(is_op_var(OsStr::new(name)), "{}", name);
         }
+        #[cfg(unix)]
         assert!(is_op_var(OsStr::from_bytes(b"OP_\xff")));
         for name in ["PATH", "HOME", "OPENSSL_CONF", "OP", "MY_OP_TOKEN"] {
             assert!(!is_op_var(OsStr::new(name)), "{}", name);

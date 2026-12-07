@@ -189,3 +189,70 @@ pub fn try_lock_exclusive(file: &File) -> io::Result<bool> {
         Err(err)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn assert_refused(path: &Path, reason: &str) {
+        let err = validate_private_dir(path).unwrap_err();
+        assert!(matches!(err, Error::InsecurePath(_)), "{:?}", err);
+        assert!(err.to_string().contains(reason), "{}", err);
+    }
+
+    #[test]
+    fn created_directory_is_accepted() {
+        let dir = tempfile::tempdir().unwrap();
+        let private = dir.path().join("private");
+
+        ensure_private_dir(&private).unwrap();
+        // One that already exists is accepted too.
+        ensure_private_dir(&private).unwrap();
+        validate_private_dir(&private).unwrap();
+    }
+
+    #[test]
+    fn missing_directory_is_a_connection_failure() {
+        let dir = tempfile::tempdir().unwrap();
+        let result = validate_private_dir(&dir.path().join("missing"));
+        assert!(
+            matches!(result, Err(Error::ConnectionFailed(_))),
+            "{:?}",
+            result
+        );
+    }
+
+    #[test]
+    fn file_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("file");
+        std::fs::write(&file, "").unwrap();
+
+        assert_refused(&file, "it is not a directory");
+    }
+
+    #[test]
+    fn junction_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("target");
+        let link = dir.path().join("link");
+        std::fs::create_dir(&target).unwrap();
+        // Unlike a symlink, a junction needs no privilege to create.
+        let output = std::process::Command::new("cmd")
+            .args(["/c", "mklink", "/J"])
+            .arg(&link)
+            .arg(&target)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{:?}", output);
+
+        assert_refused(&link, "it is a link or junction");
+    }
+
+    #[test]
+    fn directory_of_another_owner_is_refused() {
+        // The Windows directory belongs to TrustedInstaller.
+        let windows = std::env::var_os("SystemRoot").unwrap();
+        assert_refused(Path::new(&windows), "it is not owned by the current user");
+    }
+}

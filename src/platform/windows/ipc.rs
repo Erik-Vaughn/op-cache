@@ -227,3 +227,40 @@ unsafe fn peer_identity(
 fn untrusted(error: io::Error) -> Error {
     Error::UntrustedPeer(format!("could not check the other process: {}", error))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_support::TestDir;
+
+    #[test]
+    fn socket_path_is_checked() {
+        check_socket_path(Path::new(r"\\.\pipe\op-cache")).unwrap();
+
+        let too_long = format!(r"\\.\pipe\{}", "a".repeat(MAX_SOCKET_PATH_LEN));
+        for (path, reason) in [
+            ("op-cache", "must start with"),
+            (r"\\.\pipe\", "has no pipe name"),
+            (r"\\.\pipe\a\b", "can't be used as a file name"),
+            (too_long.as_str(), "too long"),
+        ] {
+            let err = check_socket_path(Path::new(path)).unwrap_err();
+            assert!(err.to_string().contains(reason), "{}: {}", path, err);
+        }
+    }
+
+    #[test]
+    fn pipe_name_is_the_last_part_of_the_path() {
+        assert_eq!(pipe_name(Path::new(r"\\.\pipe\op-cache")), "op-cache");
+    }
+
+    #[tokio::test]
+    async fn name_that_is_already_held_cannot_be_bound() {
+        let dir = TestDir::new();
+        let path = dir.config().socket_path;
+        let _first = Listener::bind(&path).unwrap();
+
+        let err = Listener::bind(&path).err().unwrap();
+        assert!(err.to_string().contains("failed to bind socket"), "{}", err);
+    }
+}

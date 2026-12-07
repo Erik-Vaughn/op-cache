@@ -130,27 +130,35 @@ impl Config {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
     use crate::platform::ipc::MAX_SOCKET_PATH_LEN;
+
+    #[cfg(unix)]
+    const SOCKET_PATH: &str = "/run/user/1000/op-cache/op-cache.sock";
+    #[cfg(unix)]
+    const OP_PATH: &str = "/usr/local/bin/op";
+    #[cfg(windows)]
+    const SOCKET_PATH: &str = r"\\.\pipe\op-cache-sample";
+    #[cfg(windows)]
+    const OP_PATH: &str = r"C:\Program Files\1Password CLI\op.exe";
 
     #[test]
     fn file_with_every_key_is_parsed() {
-        let config = Config::parse(
-            "socket_path: /run/user/1000/op-cache/op-cache.sock\n\
+        // Single quotes keep YAML from reading backslashes as escapes.
+        let config = Config::parse(&format!(
+            "socket_path: '{SOCKET_PATH}'\n\
              ttl_seconds: 60\n\
              max_entries: 5\n\
-             op_path: /usr/local/bin/op\n\
+             op_path: '{OP_PATH}'\n\
              op_timeout_seconds: 3\n\
-             lock_memory: true\n",
-        )
+             lock_memory: true\n"
+        ))
         .unwrap();
 
-        assert_eq!(
-            config.socket_path,
-            PathBuf::from("/run/user/1000/op-cache/op-cache.sock")
-        );
+        assert_eq!(config.socket_path, PathBuf::from(SOCKET_PATH));
         assert_eq!(config.ttl_seconds, 60);
         assert_eq!(config.max_entries, 5);
-        assert_eq!(config.op_path, "/usr/local/bin/op");
+        assert_eq!(config.op_path, OP_PATH);
         assert_eq!(config.op_timeout_seconds, 3);
         assert!(config.lock_memory);
     }
@@ -196,9 +204,10 @@ mod tests {
     #[test]
     fn config_file_that_cannot_be_checked_is_an_error() {
         let dir = tempfile::tempdir().unwrap();
-        let file = dir.path().join("file");
-        std::fs::write(&file, "").unwrap();
-        let err = Config::load_from(Some(file.join("config.yaml"))).unwrap_err();
+        // A directory where the file should be can't be read as one.
+        let path = dir.path().join("config.yaml");
+        std::fs::create_dir(&path).unwrap();
+        let err = Config::load_from(Some(path)).unwrap_err();
         assert!(err.to_string().contains("failed to load"), "{}", err);
     }
 
@@ -209,6 +218,7 @@ mod tests {
         assert!(Config::parse("op_timeout_seconds: 1\n").is_ok());
     }
 
+    #[cfg(unix)]
     #[test]
     fn socket_path_length_is_checked() {
         use std::os::unix::net::SocketAddr;
@@ -224,6 +234,7 @@ mod tests {
         assert!(err.to_string().contains("must be at most"), "{}", err);
     }
 
+    #[cfg(unix)]
     #[test]
     fn relative_socket_path_is_rejected() {
         for path in ["a/s", "op-cache.sock", "~/op-cache.sock"] {
@@ -238,6 +249,7 @@ mod tests {
         assert!(Config::parse("socket_path: /run/user/1000/op-cache.sock\n").is_ok());
     }
 
+    #[cfg(unix)]
     #[test]
     fn socket_path_without_file_name_is_rejected() {
         for path in ["/", "/run/.."] {

@@ -7,6 +7,8 @@ mod platform;
 mod protocol;
 mod run;
 mod spawn;
+#[cfg(test)]
+mod test_support;
 
 use std::ffi::OsString;
 use std::io::Write;

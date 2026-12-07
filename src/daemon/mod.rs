@@ -128,15 +128,9 @@ pub fn get_pid(config: &Config) -> Option<i32> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::unix::net::UnixListener;
+    use crate::test_support::{TestDir, TestListener};
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     use std::path::Path;
-
-    fn config_in(dir: &Path) -> Config {
-        Config {
-            socket_path: dir.join("op-cache.sock"),
-            ..Config::default()
-        }
-    }
 
     /// Create a socket file with nothing listening on it, which is what a
     /// daemon that crashed leaves behind. Binding a listener and closing it
@@ -160,15 +154,15 @@ mod tests {
 
     #[test]
     fn not_running_without_a_socket() {
-        let dir = tempfile::tempdir().unwrap();
-        assert!(!is_running(&config_in(dir.path())));
+        let dir = TestDir::new();
+        assert!(!is_running(&dir.config()));
     }
 
-    #[test]
-    fn running_when_something_listens_on_the_socket() {
-        let dir = tempfile::tempdir().unwrap();
-        let config = config_in(dir.path());
-        let _listener = UnixListener::bind(&config.socket_path).unwrap();
+    #[tokio::test]
+    async fn running_when_something_listens_on_the_socket() {
+        let dir = TestDir::new();
+        let config = dir.config();
+        let _listener = TestListener::bind(&config.socket_path);
 
         assert!(is_running(&config));
     }
@@ -178,8 +172,8 @@ mod tests {
     fn not_running_when_only_a_stale_socket_file_remains() {
         use std::os::unix::fs::FileTypeExt;
 
-        let dir = tempfile::tempdir().unwrap();
-        let config = config_in(dir.path());
+        let dir = TestDir::new();
+        let config = dir.config();
         create_stale_socket(&config.socket_path);
         assert!(config.socket_path.exists());
         let meta = std::fs::symlink_metadata(&config.socket_path).unwrap();
@@ -190,8 +184,8 @@ mod tests {
 
     #[test]
     fn pid_lock_is_exclusive() {
-        let dir = tempfile::tempdir().unwrap();
-        let config = config_in(dir.path());
+        let dir = TestDir::new();
+        let config = dir.config();
 
         let _held = lock_pid_file(&config).unwrap();
         assert_eq!(

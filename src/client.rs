@@ -341,11 +341,13 @@ impl Identity {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(unix)]
     use std::os::unix::ffi::OsStringExt;
     use std::sync::atomic::AtomicUsize;
     use std::sync::Arc;
 
     use super::*;
+    use crate::test_support::{TestDir, TestListener};
     use std::collections::{HashMap, HashSet};
 
     const REFERENCE: &str = "op://vault/item/field";
@@ -477,6 +479,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn non_utf8_config_dir_gets_its_own_key() {
         let resolve = |bytes: &[u8]| {
@@ -540,18 +543,20 @@ mod tests {
         assert!(is_cacheable("op://vault/item/field?other=attribute=otp"));
     }
 
-    /// What `read` returns when `op_path` is `echo`: its arguments and a
+    /// What `read` returns when `op_path` echoes its arguments: those and a
     /// newline, because `op read` output is passed through untrimmed.
+    #[cfg(unix)]
     const ECHOED: &[u8] = b"read --no-newline op://vault/item/field\n";
+    #[cfg(windows)]
+    const ECHOED: &[u8] = b"read --no-newline op://vault/item/field\r\n";
 
-    /// A client whose daemon socket is in `dir`. Tests never start a daemon
-    /// (see `spawn::spawn_daemon`), so with no listener in `dir` the cache is
+    /// A client for `dir`'s daemon endpoint. Tests never start a daemon (see
+    /// `spawn::spawn_daemon`), so with nothing listening there the cache is
     /// unavailable.
-    fn test_client(dir: &tempfile::TempDir, op_path: &str) -> Client {
+    fn test_client(dir: &TestDir, op_path: &str) -> Client {
         let config = Config {
-            socket_path: dir.path().join("op-cache.sock"),
             op_path: op_path.to_string(),
-            ..Config::default()
+            ..dir.config()
         };
         Client::new(config)
     }
@@ -560,9 +565,9 @@ mod tests {
     /// sends back `answer(request)`, or closes the connection when that is
     /// `None`.
     fn fake_daemon(client: &Client, answer: impl Fn(Request) -> Option<Response> + Send + 'static) {
-        let listener = tokio::net::UnixListener::bind(&client.config.socket_path).unwrap();
+        let mut listener = TestListener::bind(&client.config.socket_path);
         tokio::spawn(async move {
-            while let Ok((mut stream, _)) = listener.accept().await {
+            while let Ok(mut stream) = listener.accept().await {
                 if let Ok(request) = read_message::<_, Request>(&mut stream).await {
                     if let Some(response) = answer(request) {
                         let _ = write_message(&mut stream, &response).await;
@@ -574,8 +579,8 @@ mod tests {
 
     #[tokio::test]
     async fn read_falls_back_when_daemon_unreachable() {
-        let dir = tempfile::tempdir().unwrap();
-        let client = test_client(&dir, "echo");
+        let dir = TestDir::new();
+        let client = test_client(&dir, &dir.echo_op());
 
         let value = client
             .read_through_cache(REFERENCE, "key".to_string(), None)
@@ -586,14 +591,14 @@ mod tests {
 
     #[tokio::test]
     async fn read_falls_back_when_daemon_does_not_reply() {
-        let dir = tempfile::tempdir().unwrap();
-        let client = test_client(&dir, "echo");
-        let listener = tokio::net::UnixListener::bind(&client.config.socket_path).unwrap();
+        let dir = TestDir::new();
+        let client = test_client(&dir, &dir.echo_op());
+        let mut listener = TestListener::bind(&client.config.socket_path);
         let connections = Arc::new(AtomicUsize::new(0));
         let counter = Arc::clone(&connections);
         tokio::spawn(async move {
             let mut open = Vec::new();
-            while let Ok((stream, _)) = listener.accept().await {
+            while let Ok(stream) = listener.accept().await {
                 counter.fetch_add(1, Ordering::SeqCst);
                 // Hold the connection open without ever answering.
                 open.push(stream);
@@ -614,8 +619,8 @@ mod tests {
 
     #[tokio::test]
     async fn read_reports_op_failure_after_fallback() {
-        let dir = tempfile::tempdir().unwrap();
-        let client = test_client(&dir, "false");
+        let dir = TestDir::new();
+        let client = test_client(&dir, &dir.failing_op());
 
         let result = client
             .read_through_cache(REFERENCE, "key".to_string(), None)
@@ -625,9 +630,9 @@ mod tests {
 
     #[tokio::test]
     async fn read_uses_cache_hit() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = TestDir::new();
         // `op` fails if it runs, so a value can only have come from the cache.
-        let client = test_client(&dir, "false");
+        let client = test_client(&dir, &dir.failing_op());
         fake_daemon(&client, |_| {
             Some(Response::Hit {
                 value: Secret::new(b"cached".to_vec()),
@@ -641,13 +646,14 @@ mod tests {
         assert_eq!(value, b"cached");
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn read_falls_back_when_socket_dir_is_insecure() {
         use std::os::unix::fs::PermissionsExt;
 
-        let dir = tempfile::tempdir().unwrap();
+        let dir = TestDir::new();
         std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o777)).unwrap();
-        let client = test_client(&dir, "echo");
+        let client = test_client(&dir, &dir.echo_op());
         assert!(matches!(
             client.cache_get("key").await,
             Err(Error::InsecurePath(_))
@@ -660,20 +666,21 @@ mod tests {
         assert_eq!(value, ECHOED);
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn ping_refuses_an_insecure_socket_dir() {
         use std::os::unix::fs::PermissionsExt;
 
-        let dir = tempfile::tempdir().unwrap();
+        let dir = TestDir::new();
         std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o777)).unwrap();
-        let client = test_client(&dir, "false");
+        let client = test_client(&dir, &dir.failing_op());
         assert!(matches!(client.ping().await, Err(Error::InsecurePath(_))));
     }
 
     #[tokio::test]
     async fn ping_succeeds_when_the_daemon_answers() {
-        let dir = tempfile::tempdir().unwrap();
-        let client = test_client(&dir, "false");
+        let dir = TestDir::new();
+        let client = test_client(&dir, &dir.failing_op());
         fake_daemon(&client, |request| {
             matches!(request, Request::Ping).then_some(Response::Pong)
         });
@@ -683,8 +690,8 @@ mod tests {
 
     #[tokio::test]
     async fn unexpected_response_is_named_without_its_value() {
-        let dir = tempfile::tempdir().unwrap();
-        let client = test_client(&dir, "false");
+        let dir = TestDir::new();
+        let client = test_client(&dir, &dir.failing_op());
         fake_daemon(&client, |_| {
             Some(Response::Hit {
                 value: Secret::new(b"hunter2-secret".to_vec()),
@@ -699,9 +706,10 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn read_falls_back_when_socket_dir_cannot_be_created() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = TestDir::new();
         let file = dir.path().join("file");
         std::fs::write(&file, "").unwrap();
         let client = Client::new(Config {
@@ -723,8 +731,8 @@ mod tests {
 
     #[tokio::test]
     async fn daemon_closing_without_reply_is_a_request_failure() {
-        let dir = tempfile::tempdir().unwrap();
-        let client = test_client(&dir, "false");
+        let dir = TestDir::new();
+        let client = test_client(&dir, &dir.failing_op());
         // Read the request, then close the connection without answering.
         fake_daemon(&client, |_| None);
 
@@ -750,7 +758,7 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[tokio::test]
     async fn timed_out_op_is_killed() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = TestDir::new();
         let op = dir.path().join("op");
         let pid_file = dir.path().join("op.pid");
         // A fake `op` that records its pid and then hangs. It is written by

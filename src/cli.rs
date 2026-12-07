@@ -60,8 +60,10 @@ pub enum Command {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
     use std::os::unix::ffi::OsStringExt;
 
+    #[cfg(unix)]
     #[test]
     fn run_keeps_arguments_that_are_not_utf8() {
         let arg = OsString::from_vec(b"a\xffb".to_vec());
