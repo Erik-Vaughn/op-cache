@@ -5,6 +5,13 @@
 ### Upgrading from 0.2.0
 Run `op-cache stop` before upgrading. The default socket has moved from `/tmp/op-cache.sock`, so the new version can't reach a daemon started by 0.2.0, which would otherwise keep its cached secrets (24-hour default TTL) until it's killed or the machine restarts. If you've already upgraded, stop it with `pkill -f 'op-cache daemon$'`. This also stops a new daemon, which restarts on the next read.
 
+### Added
+- Windows support. The client and daemon talk over a named pipe that only the same user can use, and both check that the other end runs as that user at the same elevation. The pid and log files live in `%LOCALAPPDATA%\op-cache`, and the config file is `%APPDATA%\op-cache\config\config.yaml`. The entries below that mention sockets, UIDs, file modes, signals, or `fork` describe Linux. On Windows:
+  - `run` waits for the command and exits with its exit code, and a secret it puts in the environment must be valid UTF-8;
+  - `socket_path` names a pipe, such as `\\.\pipe\op-cache`;
+  - `lock_memory` only logs a warning;
+  - the daemon keeps its heap out of Windows error reports.
+
 ### Security
 - The socket, pid file, and log file now live in a private per-user directory (`$XDG_RUNTIME_DIR/op-cache`, falling back to `/tmp/op-cache-<uid>`) instead of `/tmp`. The directory is created 0700 and a socket directory that is a symlink, owned by another user, or writable by others is refused. The pid and log files are opened 0600 with `O_NOFOLLOW`.
 - The client and daemon verify the socket peer's UID before exchanging secrets.
@@ -49,7 +56,7 @@ Run `op-cache stop` before upgrading. The default socket has moved from `/tmp/op
 - The daemon's log file no longer contains terminal color codes.
 
 ### Removed
-- Support for macOS and the BSDs. op-cache runs on Linux.
+- Support for macOS and the BSDs. op-cache runs on Linux and Windows.
 
 ## 0.2.0
 

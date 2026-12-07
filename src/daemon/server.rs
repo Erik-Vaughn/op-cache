@@ -55,8 +55,10 @@ impl Server {
                 result = listener.accept() => {
                     match result {
                         Ok(stream) => {
-                            // The socket is 0600, so this only trips if that
-                            // protection is bypassed; drop the connection.
+                            // The socket or pipe is open only to this user, so
+                            // this is a second check. On Windows it also
+                            // rejects a client at a different elevation. Drop
+                            // a connection that fails it.
                             if let Err(e) = ipc::verify_client(&stream) {
                                 warn!("rejected connection: {}", e);
                                 continue;
