@@ -207,7 +207,7 @@ unsafe extern "system" fn ignore_interrupts(event: u32) -> BOOL {
 /// Run the given command and environment, then exit with its exit code.
 /// Windows can't replace a process, so this one waits, leaving Ctrl+C to the
 /// command. This function does not return on success.
-pub fn exec_command(
+pub fn run_command(
     program: &OsStr,
     args: &[OsString],
     env: &[(OsString, OsString)],
@@ -221,7 +221,9 @@ pub fn exec_command(
     // SAFETY: the handler only compares its argument. If it can't be added,
     // Ctrl+C stops this process too, and the command still gets it.
     unsafe { SetConsoleCtrlHandler(Some(ignore_interrupts), 1) };
-    let status = cmd.status().map_err(|e| anyhow!("exec failed: {}", e))?;
+    let status = cmd
+        .status()
+        .map_err(|e| anyhow!("failed to run command: {}", e))?;
     std::process::exit(status.code().unwrap_or(1));
 }
 

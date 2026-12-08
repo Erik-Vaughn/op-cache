@@ -77,8 +77,8 @@ fn cmd_run(config: Config, command: Vec<OsString>, account: Option<&str>) -> Res
     let refs = run::collect_op_refs(&env)?;
 
     if refs.is_empty() {
-        // No op:// references — just exec directly
-        return run::exec_command(&command[0], &command[1..], &env);
+        // No op:// references — just run the command
+        return run::run_command(&command[0], &command[1..], &env);
     }
 
     let resolved = runtime()?.block_on(async {
@@ -87,7 +87,7 @@ fn cmd_run(config: Config, command: Vec<OsString>, account: Option<&str>) -> Res
     })?;
 
     env = run::build_env(&env, &resolved)?;
-    run::exec_command(&command[0], &command[1..], &env)
+    run::run_command(&command[0], &command[1..], &env)
 }
 
 fn cmd_status(config: Config) -> Result<()> {

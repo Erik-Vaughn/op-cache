@@ -245,7 +245,7 @@ pub fn terminate_signal() -> Result<Signal, Error> {
 
 /// Replace the current process with the given command and environment.
 /// This function does not return on success.
-pub fn exec_command(
+pub fn run_command(
     program: &OsStr,
     args: &[OsString],
     env: &[(OsString, OsString)],
@@ -258,7 +258,7 @@ pub fn exec_command(
     }
     // exec replaces the process; if it returns, something went wrong
     let err = cmd.exec();
-    bail!("exec failed: {}", err)
+    bail!("failed to run command: {}", err)
 }
 
 /// An `OsString` holding exactly `bytes`, or `None` if the system can't hold
@@ -293,12 +293,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn exec_command_reports_a_missing_program() {
+    fn run_command_reports_a_missing_program() {
         let dir = tempfile::tempdir().unwrap();
         let missing = dir.path().join("missing");
 
-        let err = exec_command(missing.as_os_str(), &[], &[]).unwrap_err();
-        assert!(err.to_string().contains("exec failed"), "{}", err);
+        let err = run_command(missing.as_os_str(), &[], &[]).unwrap_err();
+        assert!(err.to_string().contains("failed to run command"), "{}", err);
     }
 
     #[test]

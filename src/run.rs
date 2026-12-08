@@ -7,7 +7,7 @@ use futures::stream::{self, StreamExt};
 use crate::client::Client;
 use crate::platform::process::os_string_from_bytes;
 
-pub use crate::platform::process::exec_command;
+pub use crate::platform::process::run_command;
 
 const MAX_CONCURRENT_READS: usize = 8;
 
