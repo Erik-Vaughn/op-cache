@@ -4,6 +4,12 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use zeroize::Zeroizing;
 
+/// The op-cache version of this build. A client replaces a daemon whose
+/// version differs, since its messages or its behavior may differ too.
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// `Shutdown` and its reply, `ShuttingDown`, must encode the same way in
+/// every version, so that a client can always stop another version's daemon.
 #[derive(Debug, Serialize, Deserialize)]
 pub enum Request {
     Get { key: String },
@@ -12,6 +18,7 @@ pub enum Request {
     ClearCache,
     GetStats,
     Shutdown,
+    Version,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -23,6 +30,7 @@ pub enum Response {
     CacheCleared,
     Stats(CacheStats),
     ShuttingDown,
+    Version(String),
 }
 
 /// A secret value. It's bytes rather than text because `op` can return
@@ -176,6 +184,19 @@ mod tests {
             );
         }
         assert!(format!("{:?}", set).contains("abc"));
+    }
+
+    #[test]
+    fn shutdown_messages_keep_their_encoding() {
+        // A MessagePack string: a byte holding the length, then the name.
+        assert_eq!(
+            rmp_serde::to_vec(&Request::Shutdown).unwrap(),
+            b"\xa8Shutdown"
+        );
+        assert_eq!(
+            rmp_serde::to_vec(&Response::ShuttingDown).unwrap(),
+            b"\xacShuttingDown"
+        );
     }
 
     #[test]

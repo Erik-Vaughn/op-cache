@@ -7,7 +7,7 @@ use tracing::{debug, error, info, warn};
 use crate::config::Config;
 use crate::error::Error;
 use crate::platform::{ipc, process};
-use crate::protocol::{read_message, write_message, Request, Response};
+use crate::protocol::{read_message, write_message, Request, Response, VERSION};
 
 use super::cache::Cache;
 
@@ -179,5 +179,6 @@ fn handle_request(request: Request, cache: &Cache) -> Response {
         }
         Request::GetStats => Response::Stats(cache.stats()),
         Request::Shutdown => Response::ShuttingDown,
+        Request::Version => Response::Version(VERSION.to_string()),
     }
 }

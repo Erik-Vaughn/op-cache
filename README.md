@@ -42,6 +42,8 @@ op-cache clear
 op-cache stop
 ```
 
+After you upgrade or downgrade op-cache, the next `read` or `run` that uses the cache stops a daemon left running by the other version and starts a new one with an empty cache.
+
 `read` prints the secret's exact bytes and nothing after them, like `op read --no-newline`. If you need a trailing newline, use `op-cache read op://vault/item/field && echo`.
 
 ### Running Commands with Secrets

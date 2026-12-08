@@ -4,23 +4,35 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use tokio::process::Command;
+use tokio::sync::OnceCell;
 use zeroize::Zeroizing;
 
 use crate::config::Config;
+use crate::daemon;
 use crate::error::Error;
 use crate::platform::{fs, ipc};
-use crate::protocol::{read_message, write_message, CacheStats, Request, Response, Secret};
+use crate::protocol::{
+    read_message, write_message, CacheStats, Request, Response, Secret, VERSION,
+};
 use crate::spawn::ensure_daemon_running;
 
 /// How long to wait for the daemon to answer a request. A healthy daemon
 /// answers within a few milliseconds.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(2);
 
+/// How long to wait for a daemon to stop listening after it agrees to stop,
+/// and how often to check.
+const STOP_TIMEOUT: Duration = Duration::from_secs(2);
+const STOP_POLL_INTERVAL: Duration = Duration::from_millis(10);
+
 pub struct Client {
     config: Config,
     /// Set once the cache has failed during this command, so later reads go
     /// straight to `op` instead of waiting on the daemon again.
     cache_unavailable: AtomicBool,
+    /// Set once the daemon's version has been checked, so a command that
+    /// reads several secrets checks it only once.
+    version_checked: OnceCell<()>,
 }
 
 impl Client {
@@ -28,6 +40,7 @@ impl Client {
         Self {
             config,
             cache_unavailable: AtomicBool::new(false),
+            version_checked: OnceCell::new(),
         }
     }
 
@@ -197,7 +210,10 @@ impl Client {
     }
 
     /// Look `key` up in the cache, starting the daemon if none is listening.
+    /// A daemon from another version is stopped first.
     async fn cache_get(&self, key: &str) -> Result<Option<Vec<u8>>, Error> {
+        self.check_version().await?;
+
         let get = || Request::Get {
             key: key.to_string(),
         };
@@ -216,6 +232,54 @@ impl Client {
             Response::Miss => Ok(None),
             other => Err(unexpected(other)),
         }
+    }
+
+    /// Run `stop_other_version` once for this client. Reads that arrive while
+    /// it runs wait for it, so none of them uses a daemon that is stopping.
+    /// Only the read that ran it gets its error.
+    async fn check_version(&self) -> Result<(), Error> {
+        let mut result = Ok(());
+        self.version_checked
+            .get_or_init(|| async { result = self.stop_other_version().await })
+            .await;
+        result
+    }
+
+    /// Stop the daemon if it is from another version, and wait until it is no
+    /// longer listening, so that a new one can be started.
+    async fn stop_other_version(&self) -> Result<(), Error> {
+        match self.send_request(Request::Version).await {
+            // Nothing is listening.
+            Err(Error::ConnectionFailed(_)) => return Ok(()),
+            Ok(Response::Version(version)) if version == VERSION => return Ok(()),
+            Ok(Response::Version(_)) => {}
+            // A daemon that doesn't know `Version` closes the connection.
+            Err(e) if closed_without_reply(&e) => {}
+            Ok(other) => return Err(unexpected(other)),
+            Err(e) => return Err(e),
+        }
+
+        match self.stop().await {
+            Ok(()) => {}
+            // Something else stopped it first.
+            Err(Error::ConnectionFailed(_)) => {}
+            Err(e) if closed_without_reply(&e) => {}
+            Err(e) => return Err(e),
+        }
+
+        let stopped = async {
+            while daemon::is_running(&self.config) {
+                tokio::time::sleep(STOP_POLL_INTERVAL).await;
+            }
+        };
+        tokio::time::timeout(STOP_TIMEOUT, stopped)
+            .await
+            .map_err(|_| {
+                Error::RequestFailed(std::io::Error::new(
+                    std::io::ErrorKind::TimedOut,
+                    "a daemon from another version did not stop",
+                ))
+            })
     }
 
     /// Execute op read command
@@ -287,6 +351,11 @@ impl Client {
             other => Err(unexpected(other)),
         }
     }
+}
+
+/// Whether the daemon closed the connection instead of answering.
+fn closed_without_reply(error: &Error) -> bool {
+    matches!(error, Error::RequestFailed(e) if e.kind() == std::io::ErrorKind::UnexpectedEof)
 }
 
 /// The error for a response that doesn't answer the request. Its Debug form
@@ -439,7 +508,7 @@ mod tests {
     #[cfg(unix)]
     use std::os::unix::ffi::OsStringExt;
     use std::sync::atomic::AtomicUsize;
-    use std::sync::Arc;
+    use std::sync::{Arc, Mutex};
 
     use super::*;
     use crate::test_support::{TestDir, TestListener};
@@ -872,9 +941,12 @@ mod tests {
         let dir = TestDir::new();
         // `op` fails if it runs, so a value can only have come from the cache.
         let client = test_client(&dir, &dir.failing_op());
-        fake_daemon(&client, |_| {
-            Some(Response::Hit {
-                value: Secret::new(b"cached".to_vec()),
+        fake_daemon(&client, |request| {
+            Some(match request {
+                Request::Version => Response::Version(VERSION.to_string()),
+                _ => Response::Hit {
+                    value: Secret::new(b"cached".to_vec()),
+                },
             })
         });
 
@@ -883,6 +955,77 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(value, b"cached");
+    }
+
+    /// Like `fake_daemon`, for a daemon of `version`, or one that doesn't
+    /// know `Version` when that is `None`. It answers `Get` with a hit and
+    /// stops listening on `Shutdown`. Returns the requests it has received.
+    fn versioned_daemon(client: &Client, version: Option<&'static str>) -> Arc<Mutex<Vec<String>>> {
+        let mut listener = TestListener::bind(&client.config.socket_path);
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let log = Arc::clone(&requests);
+        tokio::spawn(async move {
+            while let Ok(mut stream) = listener.accept().await {
+                // `daemon::is_running` connects without sending anything.
+                let Ok(request) = read_message::<_, Request>(&mut stream).await else {
+                    continue;
+                };
+                log.lock().unwrap().push(format!("{:?}", request));
+                let response = match request {
+                    Request::Version => match version {
+                        Some(version) => Response::Version(version.to_string()),
+                        None => continue,
+                    },
+                    Request::Shutdown => Response::ShuttingDown,
+                    _ => Response::Hit {
+                        value: Secret::new(b"cached".to_vec()),
+                    },
+                };
+                let stop = matches!(response, Response::ShuttingDown);
+                let _ = write_message(&mut stream, &response).await;
+                if stop {
+                    break;
+                }
+            }
+        });
+        requests
+    }
+
+    #[tokio::test]
+    async fn daemon_of_this_version_is_checked_once_and_used() {
+        let dir = TestDir::new();
+        let client = test_client(&dir, &dir.failing_op());
+        let requests = versioned_daemon(&client, Some(VERSION));
+
+        for _ in 0..2 {
+            assert_eq!(
+                client.cache_get("key").await.unwrap(),
+                Some(b"cached".to_vec())
+            );
+        }
+        let get = r#"Get { key: "key" }"#;
+        assert_eq!(*requests.lock().unwrap(), ["Version", get, get]);
+    }
+
+    #[tokio::test]
+    async fn daemon_of_another_version_is_stopped() {
+        // `None` is a daemon from before `Version` existed.
+        for version in [Some("0.0.0"), None] {
+            let dir = TestDir::new();
+            let client = test_client(&dir, &dir.failing_op());
+            let requests = versioned_daemon(&client, version);
+
+            // The old daemon is gone, so a new one is started, which tests
+            // refuse to do.
+            let result = client.cache_get("key").await;
+            assert!(
+                matches!(result, Err(Error::SpawnFailed(_))),
+                "{:?}: {:?}",
+                version,
+                result
+            );
+            assert_eq!(*requests.lock().unwrap(), ["Version", "Shutdown"]);
+        }
     }
 
     #[cfg(unix)]
