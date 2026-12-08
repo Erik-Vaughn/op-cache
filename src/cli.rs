@@ -48,11 +48,11 @@ pub enum Command {
         command: Vec<OsString>,
     },
 
-    /// Run the daemon in background
+    /// Start the daemon in the background
     #[command(hide = true)]
     Daemon,
 
-    /// Run the daemon in foreground (for debugging)
+    /// Run the daemon in the foreground (for debugging)
     #[command(hide = true)]
     DaemonForeground,
 }

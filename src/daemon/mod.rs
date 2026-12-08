@@ -35,7 +35,7 @@ pub fn daemonize(config: Config) -> Result<(), Error> {
     }
 }
 
-/// Run the daemon in the foreground (for testing/debugging)
+/// Run the daemon in the foreground (for debugging)
 pub fn run_foreground(config: Config) -> Result<(), Error> {
     fs::ensure_private_dir(&config.socket_dir())?;
 

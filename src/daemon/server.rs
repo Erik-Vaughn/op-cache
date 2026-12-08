@@ -90,12 +90,11 @@ impl Server {
                 }
                 _ = shutdown_rx.changed() => {
                     if *shutdown_rx.borrow() {
-                        info!("shutdown signal received");
                         break;
                     }
                 }
                 _ = tokio::signal::ctrl_c() => {
-                    info!("ctrl-c received, shutting down");
+                    info!("Ctrl+C received, shutting down");
                     let _ = shutdown_tx.send(true);
                     break;
                 }
@@ -143,7 +142,7 @@ async fn handle_connection(
                 write_message(&mut stream, &response).await?;
 
                 if is_shutdown {
-                    info!("shutdown request received, signaling main loop");
+                    info!("shutdown request received, shutting down");
                     let _ = shutdown_tx.send(true);
                     return Ok(());
                 }
