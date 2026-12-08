@@ -39,26 +39,38 @@ const BUSY_RETRIES: u32 = 100;
 /// the pid and log files, so it has to be usable as a file name.
 pub fn check_socket_path(path: &Path) -> anyhow::Result<()> {
     let Some(text) = path.to_str() else {
-        anyhow::bail!("socket_path {} is not valid Unicode", path.display());
+        anyhow::bail!(
+            "socket_path must be valid Unicode, not \"{}\"",
+            path.display()
+        );
     };
     let Some(name) = text.strip_prefix(PIPE_PREFIX) else {
-        anyhow::bail!("socket_path {} must start with {}", text, PIPE_PREFIX);
+        anyhow::bail!(
+            "socket_path must start with {}, not \"{}\"",
+            PIPE_PREFIX,
+            text
+        );
     };
     if name.is_empty() {
-        anyhow::bail!("socket_path {} has no pipe name", text);
+        anyhow::bail!(
+            "socket_path must have a pipe name after {}, not \"{}\"",
+            PIPE_PREFIX,
+            text
+        );
     }
     if name.contains(|c: char| c.is_control() || r#"\/:*?"<>|"#.contains(c)) {
         anyhow::bail!(
-            "socket_path {} has a pipe name that can't be used as a file name",
+            "socket_path must have a pipe name that works as a file name, not \"{}\"",
             text
         );
     }
     let len = text.encode_utf16().count();
     if len > MAX_SOCKET_PATH_LEN {
         anyhow::bail!(
-            "socket_path is too long: at most {} characters are allowed, and this one has {}",
+            "socket_path must be at most {} UTF-16 units long, not {}: \"{}\"",
             MAX_SOCKET_PATH_LEN,
-            len
+            len,
+            text
         );
     }
     Ok(())
@@ -240,9 +252,9 @@ mod tests {
         let too_long = format!(r"\\.\pipe\{}", "a".repeat(MAX_SOCKET_PATH_LEN));
         for (path, reason) in [
             ("op-cache", "must start with"),
-            (r"\\.\pipe\", "has no pipe name"),
-            (r"\\.\pipe\a\b", "can't be used as a file name"),
-            (too_long.as_str(), "too long"),
+            (r"\\.\pipe\", "must have a pipe name after"),
+            (r"\\.\pipe\a\b", "works as a file name"),
+            (too_long.as_str(), "must be at most"),
         ] {
             let err = check_socket_path(Path::new(path)).unwrap_err();
             assert!(err.to_string().contains(reason), "{}: {}", path, err);

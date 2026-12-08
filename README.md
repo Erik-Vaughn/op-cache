@@ -145,7 +145,7 @@ The default is `$XDG_RUNTIME_DIR/op-cache/op-cache.sock`, or `/tmp/op-cache-<uid
 
 `socket_path` names a pipe. The default is `\\.\pipe\op-cache-<your SID>`, with `-elevated` added in an elevated process, so elevated and non-elevated commands each use their own daemon.
 
-A custom value must start with `\\.\pipe\`, be at most 256 characters, and have a name after the prefix that works as a file name (none of `\ / : * ? " < > |` or control characters). In YAML, leave it unquoted or use single quotes, because double quotes treat backslashes as escapes.
+A custom value must start with `\\.\pipe\`, be at most 256 UTF-16 units long (characters such as emoji count as two), and have a name after the prefix that works as a file name (none of `\ / : * ? " < > |` or control characters). In YAML, leave it unquoted or use single quotes, because double quotes treat backslashes as escapes.
 
 The pid and log files are named after the pipe and live in `%LOCALAPPDATA%\op-cache`, which must be a real directory (not a link or junction), owned by you, that grants access to no one besides you, SYSTEM, and Administrators. If it doesn't exist, `op-cache` creates it with access for you only.
 
