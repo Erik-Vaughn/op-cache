@@ -131,15 +131,17 @@ impl Sandbox {
             .unwrap_or(0)
     }
 
-    /// Whether a daemon's pid file or socket file is there. A Windows pipe is
-    /// not a file, and looking for it would connect to it.
+    /// Whether a daemon's socket file is there or its pid file holds a pid. A
+    /// stopped daemon leaves the pid file empty. A Windows pipe is not a file,
+    /// and looking for it would connect to it.
     fn daemon_files_exist(&self) -> bool {
-        (cfg!(unix) && self.socket.exists()) || self.pid_path().exists()
+        (cfg!(unix) && self.socket.exists())
+            || std::fs::metadata(self.pid_path()).is_ok_and(|m| m.len() > 0)
     }
 
-    /// Wait for the daemon to remove its files as it stops.
+    /// Wait for the daemon to clean up its files as it stops.
     fn wait_for_cleanup(&self) {
-        wait_until("the daemon's files to be removed", || {
+        wait_until("the daemon's files to be cleaned up", || {
             !self.daemon_files_exist()
         });
     }

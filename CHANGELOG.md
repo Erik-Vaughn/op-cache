@@ -6,6 +6,7 @@
 - Cache entries are now also partitioned by the names of any `OP_SESSION_*` variables and, on Linux, by the contents of `op`'s config file, which records the account you most recently signed in to. After you sign in to another account, a read without `--account` or `OP_ACCOUNT` no longer returns a value cached under the previous one. The token values are left out, so signing in to the same account again keeps using the cache. Because the cache key format changed, entries cached by an earlier version are not reused.
 - The TTL now counts time the machine spends asleep. On Linux it was measured with a clock that stops during sleep, so a secret cached before the machine slept was still served after it woke, for whatever was left of its TTL. Entries now expire by the wall clock as well, whichever comes first, so setting the clock back doesn't extend them.
 - A daemon left running by another version of op-cache is now replaced by the next `read` or `run` that uses the cache. Before, it kept running after an upgrade, with the old behavior, and if its messages had changed, every read bypassed the cache until you stopped it. The new daemon starts with an empty cache.
+- A daemon starting while another is stopping can no longer end up running alongside a second daemon, or give up and leave none running. The pid file is now emptied instead of deleted when the daemon stops, and a new daemon waits up to a second for the lock while nothing is listening.
 
 ## 0.3.0
 

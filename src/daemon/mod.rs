@@ -3,8 +3,9 @@ pub mod server;
 
 use std::fs::File;
 use std::io::Write;
+use std::time::{Duration, Instant};
 
-use tracing::info;
+use tracing::{info, warn};
 use tracing_subscriber::EnvFilter;
 
 use crate::config::Config;
@@ -13,6 +14,11 @@ use crate::platform::process::Detached;
 use crate::platform::{fs, ipc, process};
 
 use self::server::Server;
+
+/// How long to wait for the pid file lock while no daemon is listening. A
+/// daemon that is stopping holds the lock briefly after it stops listening.
+const LOCK_TIMEOUT: Duration = Duration::from_secs(1);
+const LOCK_RETRY_INTERVAL: Duration = Duration::from_millis(10);
 
 /// Start the daemon in the background. `process::detach` describes how it is
 /// separated from this process.
@@ -35,8 +41,8 @@ pub fn run_foreground(config: Config) -> Result<(), Error> {
 
     init_logging(tracing::Level::DEBUG, true);
 
-    let _pid_lock = lock_pid_file(&config)?;
-    run_daemon_inner(config)
+    let pid_lock = lock_pid_file(&config)?;
+    run_daemon_inner(config, &pid_lock)
 }
 
 fn run_daemon(config: Config) -> Result<(), Error> {
@@ -52,11 +58,11 @@ fn run_daemon(config: Config) -> Result<(), Error> {
 
     // Only the daemon that wins the lock clears the previous run's log; one
     // that loses appends its error to the running daemon's log instead.
-    let _pid_lock = lock_pid_file(&config)?;
+    let pid_lock = lock_pid_file(&config)?;
     fs::truncate(&log, &config.log_path())
         .map_err(|e| Error::Internal(format!("failed to truncate log file: {}", e)))?;
 
-    run_daemon_inner(config)
+    run_daemon_inner(config, &pid_lock)
 }
 
 /// Log to stderr: op-cache's own events at `level` and above, plus whatever
@@ -77,14 +83,24 @@ fn init_logging(level: tracing::Level, colors: bool) {
 /// Take the pid file lock that keeps a second daemon from starting and write
 /// this process's pid into it. The lock lasts as long as the returned file
 /// stays open, so callers hold it until the daemon exits.
+///
+/// If a daemon is listening, a held lock fails at once. Otherwise the holder
+/// may be on its way out, so this retries for up to `LOCK_TIMEOUT`.
 fn lock_pid_file(config: &Config) -> Result<File, Error> {
-    let mut pid_file = fs::open_private_file(&config.pid_path())
-        .map_err(|e| Error::Internal(format!("failed to open pid file: {}", e)))?;
-    if !fs::try_lock_exclusive(&pid_file)
-        .map_err(|e| Error::Internal(format!("failed to lock pid file: {}", e)))?
-    {
-        return Err(Error::AlreadyRunning);
-    }
+    let deadline = Instant::now() + LOCK_TIMEOUT;
+    let mut pid_file = loop {
+        let file = fs::open_private_file(&config.pid_path())
+            .map_err(|e| Error::Internal(format!("failed to open pid file: {}", e)))?;
+        if fs::try_lock_exclusive(&file)
+            .map_err(|e| Error::Internal(format!("failed to lock pid file: {}", e)))?
+        {
+            break file;
+        }
+        if is_running(config) || Instant::now() >= deadline {
+            return Err(Error::AlreadyRunning);
+        }
+        std::thread::sleep(LOCK_RETRY_INTERVAL);
+    };
     fs::truncate(&pid_file, &config.pid_path())
         .map_err(|e| Error::Internal(format!("failed to truncate pid file: {}", e)))?;
     writeln!(pid_file, "{}", std::process::id())
@@ -92,8 +108,11 @@ fn lock_pid_file(config: &Config) -> Result<File, Error> {
     Ok(pid_file)
 }
 
-/// Run the server. The caller must already hold the pid file lock.
-fn run_daemon_inner(config: Config) -> Result<(), Error> {
+/// Run the server, then empty the pid file. The file itself stays, so every
+/// daemon locks the same one: if it were deleted, one daemon could lock the
+/// deleted file while another locks its replacement. The caller must already
+/// hold the lock on `pid_lock`.
+fn run_daemon_inner(config: Config, pid_lock: &File) -> Result<(), Error> {
     process::harden(config.lock_memory);
 
     info!("daemon starting with pid {}", std::process::id());
@@ -101,10 +120,16 @@ fn run_daemon_inner(config: Config) -> Result<(), Error> {
     let rt = crate::runtime()
         .map_err(|e| Error::Internal(format!("failed to create runtime: {}", e)))?;
 
-    rt.block_on(async {
+    let pid_path = config.pid_path();
+    let result = rt.block_on(async {
         let server = Server::new(config);
         server.run().await
-    })
+    });
+
+    if let Err(e) = fs::truncate(pid_lock, &pid_path) {
+        warn!("failed to empty pid file: {}", e);
+    }
+    result
 }
 
 /// Check if a daemon is running by connecting to its socket. A leftover
@@ -197,5 +222,20 @@ mod tests {
         assert!(err
             .to_string()
             .contains("another daemon is already running"));
+    }
+
+    #[test]
+    fn pid_lock_waits_for_a_holder_that_is_not_listening() {
+        let dir = TestDir::new();
+        let config = dir.config();
+
+        let held = lock_pid_file(&config).unwrap();
+        let release = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(100));
+            drop(held);
+        });
+
+        lock_pid_file(&config).unwrap();
+        release.join().unwrap();
     }
 }

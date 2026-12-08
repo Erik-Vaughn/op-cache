@@ -110,9 +110,7 @@ impl Server {
         // Drop cached secrets explicitly rather than relying on teardown order.
         self.cache.clear();
 
-        // Remove the socket and pid file.
         ipc::remove_endpoint(&self.config.socket_path);
-        let _ = std::fs::remove_file(self.config.pid_path());
 
         Ok(())
     }
