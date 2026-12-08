@@ -8,12 +8,17 @@ use crate::protocol::{CacheStats, Secret};
 /// forever, and it keeps adding the TTL to the current time from overflowing.
 const MAX_TTL: Duration = Duration::from_secs(100 * 365 * 24 * 60 * 60);
 
+/// The most that cached keys and values may add up to. It's several times the
+/// largest message, so any value a client can send fits.
+const MAX_BYTES: usize = 64 * 1024 * 1024;
+
 /// Cached secrets, each kept until its TTL passes, counting time the machine
 /// spends asleep. A value is dropped, which wipes it, as soon as it leaves
 /// the map: when it's cleared, evicted, replaced, or removed after expiring.
 pub struct Cache {
     state: Mutex<State>,
     max_entries: usize,
+    max_bytes: usize,
     ttl: Duration,
 }
 
@@ -75,6 +80,7 @@ impl Cache {
                 misses: 0,
             }),
             max_entries: usize::try_from(max_entries).unwrap_or(usize::MAX),
+            max_bytes: MAX_BYTES,
             ttl: Duration::from_secs(ttl_seconds).min(MAX_TTL),
         }
     }
@@ -119,14 +125,23 @@ impl Cache {
         let now = Now::get();
         let mut state = self.lock();
 
-        if !state.entries.contains_key(key) && state.entries.len() >= self.max_entries {
+        // A value already stored under this key is dropped here, so it
+        // doesn't count against either limit.
+        state.entries.remove(key);
+
+        let size = key.len() + value.as_bytes().len();
+        if size > self.max_bytes {
+            return;
+        }
+
+        let room = self.max_bytes - size;
+        if state.entries.len() >= self.max_entries || state.bytes() > room {
             state.remove_expired(now);
-            if state.entries.len() >= self.max_entries {
+            while state.entries.len() >= self.max_entries || state.bytes() > room {
                 state.evict_soonest_to_expire();
             }
         }
 
-        // A value already stored under this key is dropped here.
         state
             .entries
             .insert(key.to_string(), Entry::new(value, now, self.ttl));
@@ -168,6 +183,14 @@ impl Cache {
 impl State {
     fn remove_expired(&mut self, now: Now) {
         self.entries.retain(|_, entry| entry.is_live(now));
+    }
+
+    /// The total size of the keys and values stored.
+    fn bytes(&self) -> usize {
+        self.entries
+            .iter()
+            .map(|(key, entry)| key.len() + entry.value.as_bytes().len())
+            .sum()
     }
 
     fn evict_soonest_to_expire(&mut self) {
@@ -280,6 +303,40 @@ mod tests {
 
         cache.insert("d", secret(b"v"));
         assert_eq!(stored(&cache), ["a", "c", "d"]);
+    }
+
+    #[test]
+    fn cache_over_its_byte_limit_evicts_until_the_new_entry_fits() {
+        let mut cache = Cache::new(10, 60);
+        cache.max_bytes = 12;
+        for key in ["a", "b", "c"] {
+            // Each entry is 4 bytes, counting its key.
+            cache.insert(key, secret(b"123"));
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(stored(&cache), ["a", "b", "c"]);
+
+        cache.insert("d", secret(b"1234567"));
+        assert_eq!(stored(&cache), ["c", "d"]);
+
+        // The key counts toward the limit, and an entry that can never fit
+        // evicts nothing.
+        cache.insert("a-long-key-name", secret(b""));
+        assert_eq!(stored(&cache), ["c", "d"]);
+    }
+
+    #[test]
+    fn larger_replacement_makes_room_and_keeps_its_own_key() {
+        let mut cache = Cache::new(10, 60);
+        cache.max_bytes = 12;
+        for key in ["a", "b", "c"] {
+            cache.insert(key, secret(b"123"));
+            std::thread::sleep(Duration::from_millis(1));
+        }
+
+        cache.insert("a", secret(b"1234567"));
+
+        assert_eq!(stored(&cache), ["a", "c"]);
     }
 
     #[test]

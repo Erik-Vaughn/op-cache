@@ -165,7 +165,7 @@ On Linux, `lock_memory: true` only takes effect when the `RLIMIT_MEMLOCK` hard l
 | Cache miss | ~200-500ms (op read time) |
 | Cold start | ~50ms (daemon spawn) |
 
-Values larger than about 10 MiB aren't cached, so every read of one runs `op read`.
+Values larger than about 10 MiB aren't cached, so every read of one runs `op read`. The cache holds at most 64 MiB in total; when it's full, the entries closest to expiring are dropped to make room.
 
 ## Security Notes
 

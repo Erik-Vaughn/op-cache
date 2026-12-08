@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+### Changed
+- The cache now holds at most 64 MiB of keys and values in total, besides the `max_entries` limit. When it's full, the entries closest to expiring are dropped to make room.
+
 ### Fixed
 - Cache entries are now also partitioned by the names of any `OP_SESSION_*` variables and, on Linux, by the contents of `op`'s config file, which records the account you most recently signed in to. After you sign in to another account, a read without `--account` or `OP_ACCOUNT` no longer returns a value cached under the previous one. The token values are left out, so signing in to the same account again keeps using the cache. Because the cache key format changed, entries cached by an earlier version are not reused.
 - The TTL now counts time the machine spends asleep. On Linux it was measured with a clock that stops during sleep, so a secret cached before the machine slept was still served after it woke, for whatever was left of its TTL. Entries now expire by the wall clock as well, whichever comes first, so setting the clock back doesn't extend them.
