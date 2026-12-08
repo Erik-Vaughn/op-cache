@@ -23,6 +23,8 @@ cargo build --release
 
 op-cache runs on Linux and Windows.
 
+On Windows, run `op-cache stop` before you reinstall. Windows can't replace a running program, so `cargo install` fails with "Access is denied" while the daemon is running. A `read` or `run` that uses the cache starts the daemon again, so don't run either until the install finishes.
+
 ## Usage
 
 ```bash
