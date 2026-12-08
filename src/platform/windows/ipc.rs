@@ -153,7 +153,7 @@ pub fn is_listening(path: &Path) -> bool {
 pub fn remove_endpoint(_path: &Path) {}
 
 /// Verify that the pipe belongs to the current user and that the process
-/// serving it runs at this process's elevation.
+/// serving it runs as that user at the same elevation.
 pub fn verify_server(stream: &ClientStream) -> Result<(), Error> {
     let handle: RawHandle = stream.as_raw_handle();
     let us = current_identity().map_err(untrusted)?;
@@ -184,9 +184,9 @@ pub fn verify_server(stream: &ClientStream) -> Result<(), Error> {
     // SAFETY: the handle is open while `stream` is borrowed.
     let server =
         unsafe { peer_identity(handle, GetNamedPipeServerProcessId) }.map_err(untrusted)?;
-    if server.elevated != us.elevated {
+    if server != us {
         return Err(Error::UntrustedPeer(
-            "the daemon runs at a different elevation level".to_string(),
+            "the daemon runs as another user or at a different elevation level".to_string(),
         ));
     }
     Ok(())
