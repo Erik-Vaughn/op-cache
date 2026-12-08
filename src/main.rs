@@ -107,9 +107,9 @@ fn cmd_stats(config: Config) -> Result<()> {
         let stats = client.stats().await?;
 
         println!("Cache Statistics:");
-        println!("  Entries: {}", stats.entries);
-        println!("  Hits:    {}", stats.hits);
-        println!("  Misses:  {}", stats.misses);
+        println!("  Entries:  {}", stats.entries);
+        println!("  Hits:     {}", stats.hits);
+        println!("  Misses:   {}", stats.misses);
         println!("  Hit Rate: {:.1}%", stats.hit_rate * 100.0);
 
         Ok(())

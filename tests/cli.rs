@@ -298,13 +298,18 @@ fn read_starts_a_daemon_and_caches() {
     );
 
     let stats = sandbox.stdout(&["stats"]);
-    for line in ["  Entries: 1", "  Hits:    1", "  Misses:  1"] {
+    for line in [
+        "  Entries:  1",
+        "  Hits:     1",
+        "  Misses:   1",
+        "  Hit Rate: 50.0%",
+    ] {
         assert!(stats.lines().any(|l| l == line), "{}", stats);
     }
 
     assert_eq!(sandbox.stdout(&["clear"]), "cache cleared\n");
     let stats = sandbox.stdout(&["stats"]);
-    assert!(stats.lines().any(|l| l == "  Entries: 0"), "{}", stats);
+    assert!(stats.lines().any(|l| l == "  Entries:  0"), "{}", stats);
 
     // A connection still open when the daemon stops is closed, not left
     // waiting.

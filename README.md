@@ -76,9 +76,9 @@ sk-abc123...
 
 $ op-cache stats
 Cache Statistics:
-  Entries: 1
-  Hits:    0
-  Misses:  1
+  Entries:  1
+  Hits:     0
+  Misses:   1
   Hit Rate: 0.0%
 
 $ op-cache read op://Private/API/token && echo  # Cache hit - fast!
@@ -86,9 +86,9 @@ sk-abc123...
 
 $ op-cache stats
 Cache Statistics:
-  Entries: 1
-  Hits:    1
-  Misses:  1
+  Entries:  1
+  Hits:     1
+  Misses:   1
   Hit Rate: 50.0%
 ```
 
