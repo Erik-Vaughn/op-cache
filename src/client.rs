@@ -1098,11 +1098,9 @@ mod tests {
         let dir = TestDir::new();
         let file = dir.path().join("file");
         std::fs::write(&file, "").unwrap();
-        let client = Client::new(Config {
-            socket_path: file.join("sub").join("op-cache.sock"),
-            op_path: "echo".to_string(),
-            ..Config::default()
-        });
+        let mut client = test_client(&dir, &dir.echo_op());
+        // A path under a regular file, so the socket's directory cannot be created.
+        client.config.socket_path = file.join("sub").join("op-cache.sock");
         assert!(matches!(
             client.cache_get("key").await,
             Err(Error::SpawnFailed(m)) if m.contains("failed to create")
