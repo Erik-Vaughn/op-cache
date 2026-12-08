@@ -263,4 +263,24 @@ mod tests {
             );
         }
     }
+
+    #[cfg(unix)]
+    #[test]
+    fn socket_path_that_names_a_daemon_file_is_rejected() {
+        for path in ["/run/op-cache.pid", "/run/op-cache.log"] {
+            let err = Config::parse(&format!("socket_path: {}\n", path)).unwrap_err();
+            assert!(
+                err.to_string().contains("must not end in .pid or .log"),
+                "{}: {}",
+                path,
+                err
+            );
+        }
+        // A name that is only a suffix has no extension, so nothing collides.
+        for path in ["/run/.pid", "/run/.log"] {
+            let config = Config::parse(&format!("socket_path: {}\n", path)).unwrap();
+            assert_ne!(config.pid_path(), config.socket_path);
+            assert_ne!(config.log_path(), config.socket_path);
+        }
+    }
 }

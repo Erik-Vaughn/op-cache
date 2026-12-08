@@ -40,6 +40,15 @@ pub fn check_socket_path(path: &Path) -> anyhow::Result<()> {
         anyhow::bail!("socket_path must end in a file name, not {:?}", path);
     }
 
+    // The pid and log files are named by replacing the socket's extension, so
+    // with either of these one of them would be the socket itself.
+    if path.extension().is_some_and(|e| e == "pid" || e == "log") {
+        anyhow::bail!(
+            "socket_path must not end in .pid or .log, which name the daemon's own files: {:?}",
+            path
+        );
+    }
+
     // A longer path can't be bound or connected to, so a daemon could never
     // start.
     let len = path.as_os_str().len();

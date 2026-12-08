@@ -139,7 +139,7 @@ All settings are optional - sensible defaults are used. A key not listed above i
 
 The default is `$XDG_RUNTIME_DIR/op-cache/op-cache.sock`, or `/tmp/op-cache-<uid>/op-cache.sock`.
 
-`socket_path` must be an absolute path ending in a file name, of at most 107 bytes (the limit for a socket on Linux); `~` is not expanded. The socket, pid file, and log file live in the same directory, which must be a real directory (not a symlink), owned by you, and not writable by anyone else (a `/tmp/op-cache.sock` path from an older config is refused for that reason). If the directory doesn't exist, `op-cache` creates it, and any missing parent directories, with mode 0700.
+`socket_path` must be an absolute path ending in a file name, of at most 107 bytes (the limit for a socket on Linux); `~` is not expanded. It can't end in `.pid` or `.log`, because the pid and log files are named by replacing its extension with those. The socket, pid file, and log file live in the same directory, which must be a real directory (not a symlink), owned by you, and not writable by anyone else (a `/tmp/op-cache.sock` path from an older config is refused for that reason). If the directory doesn't exist, `op-cache` creates it, and any missing parent directories, with mode 0700.
 
 ### `socket_path` on Windows
 

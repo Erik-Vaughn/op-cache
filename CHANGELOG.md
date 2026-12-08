@@ -9,6 +9,7 @@
 - A daemon starting while another is stopping can no longer end up running alongside a second daemon, or give up and leave none running. The pid file is now emptied instead of deleted when the daemon stops, and a new daemon waits up to a second for the lock while nothing is listening.
 - On Windows, `%LOCALAPPDATA%\op-cache` is now refused if it grants access to anyone besides you, SYSTEM, and Administrators. Before, only its owner was checked, so another user with access to the folder could read or change the log, or lock the pid file so no daemon could start. Remove a refused folder, and op-cache creates it again.
 - References with `?attribute=totp` or `?attr=totp` are no longer cached. `op` treats `totp` like `otp`, so a one-time password read that way could be served from the cache after it expired.
+- On Linux, a `socket_path` ending in `.pid` or `.log` is now refused when the config loads. The daemon's pid or log file had the same path as its socket, so the daemon couldn't start.
 
 ## 0.3.0
 
