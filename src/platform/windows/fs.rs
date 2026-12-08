@@ -1,7 +1,7 @@
 //! The daemon's files: a folder private to the current user that holds the pid
 //! and log files, and the lock on the pid file.
 
-use std::ffi::OsString;
+use std::ffi::{c_void, OsString};
 use std::fs::{self, File, OpenOptions};
 use std::io;
 use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
@@ -11,15 +11,24 @@ use std::ptr;
 
 use windows_sys::Win32::Foundation::ERROR_LOCK_VIOLATION;
 use windows_sys::Win32::Security::Authorization::{GetNamedSecurityInfoW, SE_FILE_OBJECT};
-use windows_sys::Win32::Security::OWNER_SECURITY_INFORMATION;
+use windows_sys::Win32::Security::{
+    GetAce, ACCESS_ALLOWED_ACE, ACE_HEADER, ACL, DACL_SECURITY_INFORMATION,
+    OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR,
+};
 use windows_sys::Win32::Storage::FileSystem::{
     CreateDirectoryW, LockFileEx, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_OPEN_REPARSE_POINT,
     LOCKFILE_EXCLUSIVE_LOCK, LOCKFILE_FAIL_IMMEDIATELY,
 };
+use windows_sys::Win32::System::SystemServices::{ACCESS_ALLOWED_ACE_TYPE, ACCESS_DENIED_ACE_TYPE};
 use windows_sys::Win32::System::IO::OVERLAPPED;
 
-use super::{current_identity, ipc, owner_sid, wide, SecurityDescriptor};
+use super::{current_identity, ipc, owner_sid, sid_to_string, wide, SecurityDescriptor};
 use crate::error::Error;
+
+/// Who may have access to the private folder besides the current user: SYSTEM
+/// and Administrators, which can take access to any file anyway, and CREATOR
+/// OWNER and OWNER RIGHTS, which stand for whoever creates or owns a file.
+const TRUSTED_SIDS: [&str; 4] = ["S-1-5-18", "S-1-5-32-544", "S-1-3-0", "S-1-3-4"];
 
 /// `%LOCALAPPDATA%\op-cache`. If the system can't say where that is, this is a
 /// folder at the root of `C:`, which is still absolute and still has to pass
@@ -81,9 +90,10 @@ fn create_private_dir(dir: &Path) -> io::Result<()> {
 }
 
 /// Verify that `dir` is a real directory (not a link or junction) owned by the
-/// current user. If its metadata can't be read, for example because it doesn't
-/// exist, the error is `Error::ConnectionFailed`, so a client treats it like a
-/// daemon it can't reach.
+/// current user, which grants access to no one but that user and
+/// `TRUSTED_SIDS`. If its metadata can't be read, for example because it
+/// doesn't exist, the error is `Error::ConnectionFailed`, so a client treats it
+/// like a daemon it can't reach.
 pub fn validate_private_dir(dir: &Path) -> Result<(), Error> {
     let meta = fs::symlink_metadata(dir).map_err(Error::ConnectionFailed)?;
 
@@ -93,8 +103,12 @@ pub fn validate_private_dir(dir: &Path) -> Result<(), Error> {
         "it is not a directory"
     } else {
         match (path_owner(dir), current_identity()) {
-            (Ok(owner), Ok(us)) if owner == us.sid => return Ok(()),
-            (Ok(_), Ok(_)) => "it is not owned by the current user",
+            (Ok(owner), Ok(us)) if owner != us.sid => "it is not owned by the current user",
+            (Ok(_), Ok(us)) => match grants_only(dir, &us.sid) {
+                Ok(true) => return Ok(()),
+                Ok(false) => "it gives other users access",
+                Err(_) => "its permissions could not be checked",
+            },
             _ => "its owner could not be checked",
         }
     };
@@ -127,6 +141,65 @@ fn path_owner(path: &Path) -> io::Result<String> {
             )
         }
     })
+}
+
+/// Whether the access list of `path` grants access to `user` and
+/// `TRUSTED_SIDS` only. Entries that deny access are ignored, and any other
+/// kind of entry counts as granting access to someone else.
+fn grants_only(path: &Path, user: &str) -> io::Result<bool> {
+    let path = wide(path.as_os_str())?;
+    let mut dacl: *mut ACL = ptr::null_mut();
+    let mut descriptor: PSECURITY_DESCRIPTOR = ptr::null_mut();
+    // SAFETY: `path` is NUL-terminated and the out-pointers are writable.
+    let status = unsafe {
+        GetNamedSecurityInfoW(
+            path.as_ptr(),
+            SE_FILE_OBJECT,
+            DACL_SECURITY_INFORMATION,
+            ptr::null_mut(),
+            ptr::null_mut(),
+            &mut dacl,
+            ptr::null_mut(),
+            &mut descriptor,
+        )
+    };
+    if status != 0 {
+        return Err(io::Error::from_raw_os_error(status as i32));
+    }
+    // `dacl` points into the descriptor, so it is kept until this returns.
+    let _descriptor = SecurityDescriptor(descriptor);
+
+    // Without an access list, everyone has full access.
+    if dacl.is_null() {
+        return Ok(false);
+    }
+    // SAFETY: a non-null `dacl` is a valid access list.
+    let count = unsafe { (*dacl).AceCount };
+    for index in 0..u32::from(count) {
+        let mut ace: *mut c_void = ptr::null_mut();
+        // SAFETY: `dacl` is valid and `ace` is writable.
+        if unsafe { GetAce(dacl, index, &mut ace) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: every entry starts with a header.
+        let kind = u32::from(unsafe { (*ace.cast::<ACE_HEADER>()).AceType });
+        if kind == ACCESS_DENIED_ACE_TYPE {
+            continue;
+        }
+        if kind != ACCESS_ALLOWED_ACE_TYPE {
+            return Ok(false);
+        }
+        // SAFETY: an entry of this type is an `ACCESS_ALLOWED_ACE`, whose SID
+        // starts at `SidStart`.
+        let sid = unsafe {
+            let allowed = ace.cast::<ACCESS_ALLOWED_ACE>();
+            sid_to_string(ptr::addr_of_mut!((*allowed).SidStart).cast())?
+        };
+        if sid != user && !TRUSTED_SIDS.contains(&sid.as_str()) {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 /// Open `path` for reading and appending, refusing a link at the final
@@ -198,6 +271,45 @@ mod tests {
         let err = validate_private_dir(path).unwrap_err();
         assert!(matches!(err, Error::InsecurePath(_)), "{:?}", err);
         assert!(err.to_string().contains(reason), "{}", err);
+    }
+
+    /// Create a directory owned by the current user whose access list is
+    /// `entries`, in SDDL, and inherits nothing.
+    fn create_dir_with_access(path: &Path, entries: &str) {
+        let sid = current_identity().unwrap().sid;
+        let descriptor = SecurityDescriptor::from_sddl(&format!("O:{sid}D:P{entries}")).unwrap();
+        let attributes = descriptor.attributes();
+        let path = wide(path.as_os_str()).unwrap();
+        // SAFETY: `path` is NUL-terminated, and `attributes` and the descriptor
+        // it points to live for the call.
+        let created = unsafe { CreateDirectoryW(path.as_ptr(), &attributes) };
+        assert_ne!(created, 0, "{}", io::Error::last_os_error());
+    }
+
+    #[test]
+    fn directory_open_to_other_users_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let shared = dir.path().join("shared");
+        let sid = current_identity().unwrap().sid;
+        // BU is the Users group.
+        create_dir_with_access(&shared, &format!("(A;OICI;FA;;;{sid})(A;OICI;FR;;;BU)"));
+
+        assert_refused(&shared, "it gives other users access");
+    }
+
+    #[test]
+    fn directory_shared_with_system_and_administrators_is_accepted() {
+        let dir = tempfile::tempdir().unwrap();
+        let usual = dir.path().join("usual");
+        let sid = current_identity().unwrap().sid;
+        // What a folder made under `%LOCALAPPDATA%` normally inherits: SY is
+        // SYSTEM and BA is Administrators.
+        create_dir_with_access(
+            &usual,
+            &format!("(A;OICI;FA;;;{sid})(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)"),
+        );
+
+        validate_private_dir(&usual).unwrap();
     }
 
     #[test]

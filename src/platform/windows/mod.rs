@@ -177,7 +177,7 @@ fn owner_sid(get: impl FnOnce(*mut PSID, *mut PSECURITY_DESCRIPTOR) -> u32) -> i
     }
 }
 
-/// A security descriptor built from its SDDL text.
+/// A security descriptor that Windows allocated, freed on drop.
 struct SecurityDescriptor(PSECURITY_DESCRIPTOR);
 
 impl SecurityDescriptor {

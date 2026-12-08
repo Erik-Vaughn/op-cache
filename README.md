@@ -147,7 +147,7 @@ The default is `$XDG_RUNTIME_DIR/op-cache/op-cache.sock`, or `/tmp/op-cache-<uid
 
 A custom value must start with `\\.\pipe\`, be at most 256 characters, and have a name after the prefix that works as a file name (none of `\ / : * ? " < > |` or control characters). In YAML, leave it unquoted or use single quotes, because double quotes treat backslashes as escapes.
 
-The pid and log files are named after the pipe and live in `%LOCALAPPDATA%\op-cache`, which must be a real directory (not a link or junction) owned by you. If it doesn't exist, `op-cache` creates it with access for you only.
+The pid and log files are named after the pipe and live in `%LOCALAPPDATA%\op-cache`, which must be a real directory (not a link or junction), owned by you, that grants access to no one besides you, SYSTEM, and Administrators. If it doesn't exist, `op-cache` creates it with access for you only.
 
 ### `lock_memory`
 

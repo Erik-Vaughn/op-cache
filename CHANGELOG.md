@@ -7,6 +7,7 @@
 - The TTL now counts time the machine spends asleep. On Linux it was measured with a clock that stops during sleep, so a secret cached before the machine slept was still served after it woke, for whatever was left of its TTL. Entries now expire by the wall clock as well, whichever comes first, so setting the clock back doesn't extend them.
 - A daemon left running by another version of op-cache is now replaced by the next `read` or `run` that uses the cache. Before, it kept running after an upgrade, with the old behavior, and if its messages had changed, every read bypassed the cache until you stopped it. The new daemon starts with an empty cache.
 - A daemon starting while another is stopping can no longer end up running alongside a second daemon, or give up and leave none running. The pid file is now emptied instead of deleted when the daemon stops, and a new daemon waits up to a second for the lock while nothing is listening.
+- On Windows, `%LOCALAPPDATA%\op-cache` is now refused if it grants access to anyone besides you, SYSTEM, and Administrators. Before, only its owner was checked, so another user with access to the folder could read or change the log, or lock the pid file so no daemon could start. Remove a refused folder, and op-cache creates it again.
 
 ## 0.3.0
 
