@@ -1,8 +1,10 @@
 use std::ffi::{OsStr, OsString};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use tokio::process::Command;
+use zeroize::Zeroizing;
 
 use crate::config::Config;
 use crate::error::Error;
@@ -66,10 +68,11 @@ impl Client {
 
     /// Hash the reference and the identity for use as the cache key. Each
     /// field is written as a presence byte followed, when set, by its length
-    /// and its bytes, so different combinations of fields never produce the
-    /// same input. Values are hashed as raw bytes, so one that isn't valid
-    /// UTF-8 still gets its own key. The daemon receives only the hash, never
-    /// the tokens.
+    /// and its bytes. The session variable names follow as a count and then
+    /// each name's length and bytes. So different combinations of fields
+    /// never produce the same input. Values are hashed as raw bytes, so one
+    /// that isn't valid UTF-8 still gets its own key. The daemon receives only
+    /// the hash, never the tokens.
     fn cache_key(reference: &str, identity: &Identity) -> String {
         let fields = [
             Some(reference.as_bytes()),
@@ -87,19 +90,31 @@ impl Client {
                 .as_deref()
                 .map(OsStr::as_encoded_bytes),
             identity.config_dir.as_deref().map(OsStr::as_encoded_bytes),
+            identity
+                .config_file
+                .as_ref()
+                .map(|hash| hash.as_bytes().as_slice()),
         ];
+        fn update_with_length(hasher: &mut blake3::Hasher, value: &[u8]) {
+            hasher.update(&(value.len() as u64).to_le_bytes());
+            hasher.update(value);
+        }
+
         let mut hasher = blake3::Hasher::new();
         for field in fields {
             match field {
                 Some(value) => {
                     hasher.update(&[1]);
-                    hasher.update(&(value.len() as u64).to_le_bytes());
-                    hasher.update(value);
+                    update_with_length(&mut hasher, value);
                 }
                 None => {
                     hasher.update(&[0]);
                 }
             }
+        }
+        hasher.update(&(identity.session_names.len() as u64).to_le_bytes());
+        for name in &identity.session_names {
+            update_with_length(&mut hasher, name.as_encoded_bytes());
         }
         hasher.finalize().to_hex().to_string()
     }
@@ -297,11 +312,13 @@ fn is_cacheable(reference: &str) -> bool {
 }
 
 /// The settings that decide which 1Password identity `op read` uses: the
-/// account, a service-account token, a Connect server, and the config
-/// directory, which holds the default account. Reads under different
-/// identities never share a cache entry. All of these go into the cache key
-/// even where `op` would ignore one of them, because an extra input can only
-/// cause a cache miss, never a wrong value.
+/// account, a service-account token, a Connect server, the config directory,
+/// the contents of the config file in it, which records the account `op`
+/// signed in to most recently, and the names of the session variables a
+/// manual `op signin` sets. Reads under different identities never share a
+/// cache entry. All of these go into the cache key even where `op` would
+/// ignore one of them, because an extra input can only cause a cache miss,
+/// never a wrong value.
 ///
 /// There is deliberately no `Debug` impl, so the tokens can't end up in a log.
 #[derive(Default)]
@@ -311,6 +328,14 @@ struct Identity {
     connect_host: Option<OsString>,
     connect_token: Option<OsString>,
     config_dir: Option<OsString>,
+    /// A hash of `op`'s config file, or `None` if it can't be read. Signing
+    /// in to another account rewrites the file, so the hash changes.
+    config_file: Option<blake3::Hash>,
+    /// The names of the `OP_SESSION_*` variables that are set, sorted. Each
+    /// is named after an account, so the names tell which accounts this
+    /// process has sessions for. Their values are left out, so signing in to
+    /// the same account again keeps using the cache.
+    session_names: Vec<OsString>,
 }
 
 impl Identity {
@@ -318,15 +343,41 @@ impl Identity {
     /// Values are kept as they are, so one that isn't valid UTF-8 still
     /// counts as set.
     fn from_env(explicit_account: Option<&str>) -> Self {
-        Self::resolve(explicit_account, |name| std::env::var_os(name))
+        Self::resolve(
+            explicit_account,
+            |name| std::env::var_os(name),
+            std::env::vars_os(),
+        )
     }
 
     /// The identity given the `--account` flag, which takes precedence over
-    /// `OP_ACCOUNT`, and a lookup for environment variables. Empty variables
-    /// count as unset. Taking the lookup as an argument lets tests check this
-    /// without changing the process environment, which all test threads share.
-    fn resolve(explicit_account: Option<&str>, env: impl Fn(&str) -> Option<OsString>) -> Self {
+    /// `OP_ACCOUNT`, a lookup for one environment variable, and a list of
+    /// them all. Empty variables count as unset. Taking the environment as
+    /// arguments lets tests check this without changing the process
+    /// environment, which all test threads share.
+    fn resolve(
+        explicit_account: Option<&str>,
+        env: impl Fn(&str) -> Option<OsString>,
+        vars: impl IntoIterator<Item = (OsString, OsString)>,
+    ) -> Self {
         let var = |name: &str| env(name).filter(|v| !v.is_empty());
+        let config_dir = var("OP_CONFIG_DIR");
+        let config_file = op_config_file(
+            config_dir.as_deref(),
+            var("XDG_CONFIG_HOME").as_deref(),
+            var("HOME").as_deref(),
+        )
+        .and_then(|path| std::fs::read(path).ok())
+        // The file can hold account secrets, so wipe the copy.
+        .map(|contents| blake3::hash(&Zeroizing::new(contents)));
+
+        let mut session_names: Vec<OsString> = vars
+            .into_iter()
+            .filter(|(name, value)| !value.is_empty() && is_session_var(name))
+            .map(|(name, _)| name)
+            .collect();
+        session_names.sort();
+
         Self {
             account: explicit_account
                 .map(OsString::from)
@@ -334,8 +385,52 @@ impl Identity {
             service_account_token: var("OP_SERVICE_ACCOUNT_TOKEN"),
             connect_host: var("OP_CONNECT_HOST"),
             connect_token: var("OP_CONNECT_TOKEN"),
-            config_dir: var("OP_CONFIG_DIR"),
+            config_dir,
+            config_file,
+            session_names,
         }
+    }
+}
+
+/// Where `op` keeps its config file: `config` in `OP_CONFIG_DIR`, or else in
+/// the first of these folders that exists, which is the order `op` checks
+/// them in: `~/.op`, `$XDG_CONFIG_HOME/.op`, `~/.config/op`,
+/// `$XDG_CONFIG_HOME/op`. 1Password doesn't document where `op` keeps it on
+/// Windows, so there this finds none.
+fn op_config_file(
+    config_dir: Option<&OsStr>,
+    xdg_config_home: Option<&OsStr>,
+    home: Option<&OsStr>,
+) -> Option<PathBuf> {
+    if cfg!(windows) {
+        return None;
+    }
+    if let Some(dir) = config_dir {
+        return Some(Path::new(dir).join("config"));
+    }
+    let home = home.map(Path::new);
+    let xdg_config_home = xdg_config_home.map(Path::new);
+    [
+        home.map(|home| home.join(".op")),
+        xdg_config_home.map(|xdg| xdg.join(".op")),
+        home.map(|home| home.join(".config").join("op")),
+        xdg_config_home.map(|xdg| xdg.join("op")),
+    ]
+    .into_iter()
+    .flatten()
+    .find(|dir| dir.is_dir())
+    .map(|dir| dir.join("config"))
+}
+
+/// Whether `name` starts with `OP_SESSION_`, the prefix of the variables a
+/// manual `op signin` sets. Windows ignores case in variable names, so there
+/// this does too.
+fn is_session_var(name: &OsStr) -> bool {
+    const PREFIX: &[u8] = b"OP_SESSION_";
+    match name.as_encoded_bytes().get(..PREFIX.len()) {
+        Some(prefix) if cfg!(windows) => prefix.eq_ignore_ascii_case(PREFIX),
+        Some(prefix) => prefix == PREFIX,
+        None => false,
     }
 }
 
@@ -352,14 +447,22 @@ mod tests {
 
     const REFERENCE: &str = "op://vault/item/field";
 
-    /// A lookup over a fixed set of variables, standing in for the process
-    /// environment.
-    fn lookup(vars: &[(&str, &str)]) -> impl Fn(&str) -> Option<OsString> {
-        let vars: HashMap<String, OsString> = vars
+    /// The identity for the `--account` flag and a fixed set of variables,
+    /// which stand in for the process environment.
+    fn resolve_with(account: Option<&str>, vars: &[(&str, &str)]) -> Identity {
+        let vars: Vec<(OsString, OsString)> = vars
             .iter()
-            .map(|(name, value)| (name.to_string(), OsString::from(value)))
+            .map(|(name, value)| (OsString::from(name), OsString::from(value)))
             .collect();
-        move |name| vars.get(name).cloned()
+        let lookup: HashMap<OsString, OsString> = vars.iter().cloned().collect();
+        Identity::resolve(account, |name| lookup.get(OsStr::new(name)).cloned(), vars)
+    }
+
+    /// Write `contents` to the file `config` in `dir`, creating `dir`.
+    #[cfg(unix)]
+    fn write_op_config(dir: &Path, contents: &[u8]) {
+        std::fs::create_dir_all(dir).unwrap();
+        std::fs::write(dir.join("config"), contents).unwrap();
     }
 
     fn with_account(account: &str) -> Identity {
@@ -412,6 +515,14 @@ mod tests {
                     config_dir: set(),
                     ..Default::default()
                 },
+                Identity {
+                    config_file: Some(blake3::hash(value.as_bytes())),
+                    ..Default::default()
+                },
+                Identity {
+                    session_names: vec![value.into()],
+                    ..Default::default()
+                },
             ]);
         }
         let keys: HashSet<String> = identities
@@ -434,16 +545,34 @@ mod tests {
     }
 
     #[test]
+    fn cache_key_session_name_boundaries_matter() {
+        let sessions = |names: &[&str]| Identity {
+            session_names: names.iter().map(OsString::from).collect(),
+            ..Default::default()
+        };
+        let identities = [
+            sessions(&["ab", "c"]),
+            sessions(&["a", "bc"]),
+            sessions(&["abc"]),
+        ];
+        let keys: HashSet<String> = identities
+            .iter()
+            .map(|identity| Client::cache_key(REFERENCE, identity))
+            .collect();
+        assert_eq!(keys.len(), identities.len());
+    }
+
+    #[test]
     fn identity_reads_each_variable() {
-        let identity = Identity::resolve(
+        let identity = resolve_with(
             None,
-            lookup(&[
+            &[
                 ("OP_ACCOUNT", "my.1password.com"),
                 ("OP_SERVICE_ACCOUNT_TOKEN", "token"),
                 ("OP_CONNECT_HOST", "https://connect.example.com"),
                 ("OP_CONNECT_TOKEN", "connect-token"),
                 ("OP_CONFIG_DIR", "/home/user/.config/op"),
-            ]),
+            ],
         );
         assert_eq!(
             identity.account.as_deref(),
@@ -469,9 +598,9 @@ mod tests {
 
     #[test]
     fn identity_explicit_account_wins() {
-        let identity = Identity::resolve(
+        let identity = resolve_with(
             Some("explicit.1password.com"),
-            lookup(&[("OP_ACCOUNT", "env.1password.com")]),
+            &[("OP_ACCOUNT", "env.1password.com")],
         );
         assert_eq!(
             identity.account.as_deref(),
@@ -484,9 +613,11 @@ mod tests {
     fn non_utf8_config_dir_gets_its_own_key() {
         let resolve = |bytes: &[u8]| {
             let value = OsString::from_vec(bytes.to_vec());
-            Identity::resolve(None, move |name| {
-                (name == "OP_CONFIG_DIR").then(|| value.clone())
-            })
+            Identity::resolve(
+                None,
+                move |name| (name == "OP_CONFIG_DIR").then(|| value.clone()),
+                Vec::new(),
+            )
         };
         // An empty value counts as unset, so the first is the default identity.
         let identities = [resolve(b""), resolve(b"/cfg\xff"), resolve(b"/cfg\xfe")];
@@ -499,21 +630,129 @@ mod tests {
 
     #[test]
     fn identity_treats_empty_as_unset() {
-        let identity = Identity::resolve(
+        let identity = resolve_with(
             None,
-            lookup(&[
+            &[
                 ("OP_ACCOUNT", ""),
                 ("OP_SERVICE_ACCOUNT_TOKEN", ""),
                 ("OP_CONNECT_HOST", ""),
                 ("OP_CONNECT_TOKEN", ""),
                 ("OP_CONFIG_DIR", ""),
-            ]),
+                ("OP_SESSION_my", ""),
+            ],
         );
         assert_eq!(identity.account, None);
         assert_eq!(identity.service_account_token, None);
         assert_eq!(identity.connect_host, None);
         assert_eq!(identity.connect_token, None);
         assert_eq!(identity.config_dir, None);
+        assert!(identity.session_names.is_empty());
+    }
+
+    #[test]
+    fn identity_lists_session_variable_names() {
+        let identity = resolve_with(
+            None,
+            &[
+                ("OP_SESSION_b", "token-b"),
+                ("OP_SESSION_a", "token-a"),
+                ("OP_ACCOUNT", "my.1password.com"),
+                ("OTHER", "x"),
+            ],
+        );
+        assert_eq!(
+            identity.session_names,
+            [
+                OsString::from("OP_SESSION_a"),
+                OsString::from("OP_SESSION_b")
+            ]
+        );
+    }
+
+    #[test]
+    fn session_token_value_does_not_change_key() {
+        let key = |name: &str, token: &str| {
+            Client::cache_key(REFERENCE, &resolve_with(None, &[(name, token)]))
+        };
+        assert_eq!(key("OP_SESSION_a", "old"), key("OP_SESSION_a", "new"));
+        assert_ne!(key("OP_SESSION_a", "old"), key("OP_SESSION_b", "old"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn identity_hashes_op_config_file() {
+        let dir = TestDir::new();
+        let home = dir.path().to_str().unwrap();
+        let resolve = || resolve_with(None, &[("HOME", home)]);
+
+        // Without a config file the key is the same as with no settings.
+        assert!(resolve().config_file.is_none());
+        assert_eq!(
+            Client::cache_key(REFERENCE, &resolve()),
+            Client::cache_key(REFERENCE, &Identity::default())
+        );
+
+        let op_dir = dir.path().join(".config").join("op");
+        write_op_config(&op_dir, br#"{"latest_signin":"a"}"#);
+        let signed_in_to_a = resolve();
+        assert_eq!(
+            signed_in_to_a.config_file,
+            Some(blake3::hash(br#"{"latest_signin":"a"}"#))
+        );
+
+        write_op_config(&op_dir, br#"{"latest_signin":"b"}"#);
+        assert_ne!(
+            Client::cache_key(REFERENCE, &signed_in_to_a),
+            Client::cache_key(REFERENCE, &resolve())
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn op_config_dir_variable_picks_the_config_file() {
+        let dir = TestDir::new();
+        let custom = dir.path().join("custom");
+        write_op_config(&dir.path().join(".config").join("op"), b"default");
+        write_op_config(&custom, b"custom");
+
+        let identity = resolve_with(
+            None,
+            &[
+                ("HOME", dir.path().to_str().unwrap()),
+                ("OP_CONFIG_DIR", custom.to_str().unwrap()),
+            ],
+        );
+        assert_eq!(identity.config_file, Some(blake3::hash(b"custom")));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn op_config_file_follows_op_search_order() {
+        let dir = TestDir::new();
+        let home = dir.path().join("home");
+        let xdg = dir.path().join("xdg");
+        let find = |config_dir: Option<&Path>| {
+            op_config_file(
+                config_dir.map(Path::as_os_str),
+                Some(xdg.as_os_str()),
+                Some(home.as_os_str()),
+            )
+        };
+
+        assert_eq!(find(None), None);
+        // Each folder takes precedence over the ones created before it.
+        for folder in [
+            xdg.join("op"),
+            home.join(".config").join("op"),
+            xdg.join(".op"),
+            home.join(".op"),
+        ] {
+            std::fs::create_dir_all(&folder).unwrap();
+            assert_eq!(find(None), Some(folder.join("config")));
+        }
+        // `OP_CONFIG_DIR` comes first, whether or not it exists.
+        let config_dir = dir.path().join("custom");
+        assert_eq!(find(Some(&config_dir)), Some(config_dir.join("config")));
     }
 
     #[test]

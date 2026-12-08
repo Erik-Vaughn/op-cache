@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+- Cache entries are now also partitioned by the names of any `OP_SESSION_*` variables and, on Linux, by the contents of `op`'s config file, which records the account you most recently signed in to. After you sign in to another account, a read without `--account` or `OP_ACCOUNT` no longer returns a value cached under the previous one. The token values are left out, so signing in to the same account again keeps using the cache. Because the cache key format changed, entries cached by an earlier version are not reused.
+
 ## 0.3.0
 
 ### Upgrading from 0.2.0
