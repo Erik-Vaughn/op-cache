@@ -84,7 +84,8 @@ pub struct CacheStats {
 /// larger, since the other side would reject it.
 const MAX_MESSAGE_LEN: usize = 10 * 1024 * 1024;
 
-/// Wire format: [4-byte length (big-endian)][MessagePack payload]
+/// Send `msg` as a 4-byte big-endian length followed by its MessagePack
+/// encoding.
 pub async fn write_message<W, T>(writer: &mut W, msg: &T) -> std::io::Result<()>
 where
     W: AsyncWriteExt + Unpin,
@@ -114,7 +115,7 @@ where
     reader.read_exact(&mut len_buf).await?;
     let len = u32::from_be_bytes(len_buf) as usize;
 
-    // Sanity check to prevent OOM
+    // Refuse an oversized length before allocating a buffer for it.
     if len > MAX_MESSAGE_LEN {
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidData,

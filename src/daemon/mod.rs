@@ -35,7 +35,7 @@ pub fn daemonize(config: Config) -> Result<(), Error> {
     }
 }
 
-/// Run the daemon in the foreground (for debugging)
+/// Run the daemon in the foreground (for debugging).
 pub fn run_foreground(config: Config) -> Result<(), Error> {
     fs::ensure_private_dir(&config.socket_dir())?;
 
@@ -139,7 +139,8 @@ pub fn is_running(config: &Config) -> bool {
     ipc::is_listening(&config.socket_path)
 }
 
-/// Get the PID of the running daemon
+/// The pid recorded in the pid file, if any. Use `is_running` to tell whether
+/// a daemon is running.
 pub fn get_pid(config: &Config) -> Option<u32> {
     let pid_path = config.pid_path();
 

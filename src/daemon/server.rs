@@ -46,7 +46,7 @@ impl Server {
             }
         });
 
-        // Setup shutdown signal
+        // A client's shutdown request is passed to the main loop on this channel.
         let (shutdown_tx, mut shutdown_rx) = watch::channel(false);
         let shutdown_tx = Arc::new(shutdown_tx);
 

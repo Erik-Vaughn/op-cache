@@ -10,7 +10,7 @@ use crate::platform::{fs, process};
 const SPAWN_TIMEOUT: Duration = Duration::from_secs(5);
 const POLL_INTERVAL: Duration = Duration::from_millis(50);
 
-/// Spawn the daemon if not already running
+/// Start the daemon if none is listening, and wait until it is.
 pub fn ensure_daemon_running(config: &Config) -> Result<(), Error> {
     // Never talk to a socket in a directory other users can write to. A
     // directory that can't be created means the daemon can't be started, so

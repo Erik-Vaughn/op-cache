@@ -132,7 +132,8 @@ impl Client {
         hasher.finalize().to_hex().to_string()
     }
 
-    /// Read a secret, using cache if available
+    /// Read a secret, from the cache when possible. One-time passwords always
+    /// come from `op`.
     pub async fn read(&self, reference: &str, account: Option<&str>) -> Result<Vec<u8>, Error> {
         // Validate reference format
         if !reference.starts_with("op://") {
@@ -282,7 +283,7 @@ impl Client {
             })
     }
 
-    /// Execute op read command
+    /// Run `op read` and return the secret's exact bytes.
     async fn execute_op_read(
         &self,
         reference: &str,
@@ -328,7 +329,7 @@ impl Client {
         }
     }
 
-    /// Get cache statistics
+    /// Get the daemon's cache statistics.
     pub async fn stats(&self) -> Result<CacheStats, Error> {
         match self.send_request(Request::GetStats).await? {
             Response::Stats(stats) => Ok(stats),
@@ -336,7 +337,7 @@ impl Client {
         }
     }
 
-    /// Clear the cache
+    /// Clear the daemon's cache.
     pub async fn clear(&self) -> Result<(), Error> {
         match self.send_request(Request::ClearCache).await? {
             Response::CacheCleared => Ok(()),
@@ -344,7 +345,7 @@ impl Client {
         }
     }
 
-    /// Stop the daemon
+    /// Ask the daemon to stop.
     pub async fn stop(&self) -> Result<(), Error> {
         match self.send_request(Request::Shutdown).await? {
             Response::ShuttingDown => Ok(()),
