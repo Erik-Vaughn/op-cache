@@ -140,11 +140,11 @@ pub fn is_running(config: &Config) -> bool {
 }
 
 /// Get the PID of the running daemon
-pub fn get_pid(config: &Config) -> Option<i32> {
+pub fn get_pid(config: &Config) -> Option<u32> {
     let pid_path = config.pid_path();
 
     if let Ok(contents) = std::fs::read_to_string(&pid_path) {
-        contents.trim().parse::<i32>().ok()
+        contents.trim().parse::<u32>().ok()
     } else {
         None
     }
