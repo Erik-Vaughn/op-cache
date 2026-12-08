@@ -21,7 +21,7 @@ cargo build --release
 # Binary at target/release/op-cache (op-cache.exe on Windows)
 ```
 
-op-cache runs on Linux and Windows. macOS and the BSDs aren't supported.
+op-cache runs on Linux and Windows.
 
 ## Usage
 
