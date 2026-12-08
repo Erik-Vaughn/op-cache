@@ -8,6 +8,7 @@
 - A daemon left running by another version of op-cache is now replaced by the next `read` or `run` that uses the cache. Before, it kept running after an upgrade, with the old behavior, and if its messages had changed, every read bypassed the cache until you stopped it. The new daemon starts with an empty cache.
 - A daemon starting while another is stopping can no longer end up running alongside a second daemon, or give up and leave none running. The pid file is now emptied instead of deleted when the daemon stops, and a new daemon waits up to a second for the lock while nothing is listening.
 - On Windows, `%LOCALAPPDATA%\op-cache` is now refused if it grants access to anyone besides you, SYSTEM, and Administrators. Before, only its owner was checked, so another user with access to the folder could read or change the log, or lock the pid file so no daemon could start. Remove a refused folder, and op-cache creates it again.
+- References with `?attribute=totp` or `?attr=totp` are no longer cached. `op` treats `totp` like `otp`, so a one-time password read that way could be served from the cache after it expired.
 
 ## 0.3.0
 

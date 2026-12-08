@@ -366,7 +366,7 @@ fn unexpected(response: Response) -> Error {
 
 /// Whether a reference's value may be served from the cache. One-time
 /// passwords (`?attribute=otp`, or the short form `?attr=otp`) usually
-/// change every 30 seconds.
+/// change every 30 seconds. `op` also accepts `totp` in place of `otp`.
 fn is_cacheable(reference: &str) -> bool {
     let Some((_, query)) = reference.split_once('?') else {
         return true;
@@ -375,7 +375,8 @@ fn is_cacheable(reference: &str) -> bool {
         param.split_once('=').is_some_and(|(key, value)| {
             let is_attribute =
                 key.eq_ignore_ascii_case("attribute") || key.eq_ignore_ascii_case("attr");
-            is_attribute && value.eq_ignore_ascii_case("otp")
+            let is_otp = value.eq_ignore_ascii_case("otp") || value.eq_ignore_ascii_case("totp");
+            is_attribute && is_otp
         })
     })
 }
@@ -841,6 +842,8 @@ mod tests {
         ));
         assert!(!is_cacheable("op://vault/item/one-time password?attr=otp"));
         assert!(!is_cacheable("op://vault/item/field?Attr=OTP"));
+        assert!(!is_cacheable("op://vault/item/field?attribute=totp"));
+        assert!(!is_cacheable("op://vault/item/field?attr=TOTP"));
     }
 
     #[test]

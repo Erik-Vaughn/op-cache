@@ -174,7 +174,7 @@ Values larger than about 10 MiB aren't cached, so every read of one runs `op rea
 - Without `--account` or `OP_ACCOUNT`, `op` uses the account you most recently signed in to, which it records in its config file. On Linux, signing in to another account changes that file, so op-cache stops serving values cached under the previous one. 1Password doesn't document where `op` keeps that file on Windows, so op-cache doesn't read it there: if you use more than one account on Windows, set `OP_ACCOUNT` or pass `--account`, or run `op-cache clear` after switching accounts.
 - Secrets expire after the TTL (default 15 minutes), which counts time the machine spends asleep, so a secret whose TTL ran out during sleep is never served after waking. Cached values are wiped from memory within 30 seconds of expiring, or of waking if they expired during sleep, and at once when they're evicted or replaced or `op-cache clear` clears them
 - On Linux, the daemon disables core dumps, marks itself non-dumpable, and (with `lock_memory`) locks its pages. On Windows, it keeps its heap, where the secrets are, out of Windows error reports
-- References with `?attribute=otp` or `?attr=otp` are never cached
+- References with `?attribute=otp` or `?attr=otp` are never cached, including when `totp` is written in place of `otp`
 - Secret values are never written to the log, even at debug level
 - The daemon stops cleanly on `op-cache stop`, and on Linux also at system shutdown. On Windows the background daemon has no console to notify it, so sign-out or shutdown simply ends the process
 
