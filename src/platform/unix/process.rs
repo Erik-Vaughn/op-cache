@@ -16,6 +16,7 @@ use tokio::signal::unix::{signal, Signal, SignalKind};
 use tracing::{info, warn};
 
 use super::effective_uid;
+use super::ipc::MAX_SOCKET_PATH_LEN;
 use crate::error::Error;
 
 /// A daemon that `spawn_daemon` started.
@@ -266,21 +267,25 @@ pub fn os_string_from_bytes(bytes: Vec<u8>) -> Option<OsString> {
     Some(OsString::from_vec(bytes))
 }
 
-/// Prefer `$XDG_RUNTIME_DIR` (a per-user 0700 tmpfs); otherwise use a
-/// per-user directory under `/tmp`. Either way op-cache gets a directory of
-/// its own, which `fs::ensure_private_dir` creates with mode 0700. One that
-/// already exists and isn't private, such as a `/tmp/op-cache-<uid>` made by
-/// another user, is refused.
+/// Prefer `$XDG_RUNTIME_DIR` (a per-user 0700 tmpfs); if it is unset,
+/// relative, or too long to hold a socket, use a per-user directory under
+/// `/tmp`, so the default always passes `ipc::check_socket_path`. Either way
+/// op-cache gets a directory of its own, which `fs::ensure_private_dir`
+/// creates with mode 0700. One that already exists and isn't private, such as
+/// a `/tmp/op-cache-<uid>` made by another user, is refused.
 pub fn default_socket_path() -> PathBuf {
     socket_path_for(std::env::var_os("XDG_RUNTIME_DIR"), effective_uid())
 }
 
 fn socket_path_for(xdg_runtime_dir: Option<OsString>, euid: u32) -> PathBuf {
-    let dir = match xdg_runtime_dir.map(PathBuf::from) {
-        Some(xdg) if xdg.is_absolute() => xdg.join("op-cache"),
-        _ => PathBuf::from(format!("/tmp/op-cache-{}", euid)),
-    };
-    dir.join("op-cache.sock")
+    const FILE_NAME: &str = "op-cache.sock";
+
+    xdg_runtime_dir
+        .map(PathBuf::from)
+        .filter(|xdg| xdg.is_absolute())
+        .map(|xdg| xdg.join("op-cache").join(FILE_NAME))
+        .filter(|path| path.as_os_str().len() <= MAX_SOCKET_PATH_LEN)
+        .unwrap_or_else(|| PathBuf::from(format!("/tmp/op-cache-{}", euid)).join(FILE_NAME))
 }
 
 #[cfg(test)]
@@ -311,6 +316,19 @@ mod tests {
     #[test]
     fn socket_path_ignores_relative_xdg_runtime_dir() {
         let path = socket_path_for(Some("relative/dir".into()), 1234);
+        assert_eq!(path, PathBuf::from("/tmp/op-cache-1234/op-cache.sock"));
+    }
+
+    #[test]
+    fn socket_path_ignores_xdg_runtime_dir_too_long_for_a_socket() {
+        let room = MAX_SOCKET_PATH_LEN - "/op-cache/op-cache.sock".len();
+        let longest = format!("/{}", "a".repeat(room - 1));
+
+        let path = socket_path_for(Some(longest.clone().into()), 1234);
+        assert!(path.starts_with(&longest), "{:?}", path);
+        assert_eq!(path.as_os_str().len(), MAX_SOCKET_PATH_LEN);
+
+        let path = socket_path_for(Some(format!("{}a", longest).into()), 1234);
         assert_eq!(path, PathBuf::from("/tmp/op-cache-1234/op-cache.sock"));
     }
 

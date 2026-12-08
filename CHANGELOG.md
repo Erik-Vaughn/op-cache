@@ -10,6 +10,7 @@
 - On Windows, `%LOCALAPPDATA%\op-cache` is now refused if it grants access to anyone besides you, SYSTEM, and Administrators. Before, only its owner was checked, so another user with access to the folder could read or change the log, or lock the pid file so no daemon could start. Remove a refused folder, and op-cache creates it again.
 - References with `?attribute=totp` or `?attr=totp` are no longer cached. `op` treats `totp` like `otp`, so a one-time password read that way could be served from the cache after it expired.
 - On Linux, a `socket_path` ending in `.pid` or `.log` is now refused when the config loads. The daemon's pid or log file had the same path as its socket, so the daemon couldn't start.
+- On Linux, an `XDG_RUNTIME_DIR` too long for a socket path is now ignored in favor of the `/tmp` default. Before, the daemon couldn't start without a config file, and with one, every command failed over a `socket_path` you hadn't set.
 
 ## 0.3.0
 
